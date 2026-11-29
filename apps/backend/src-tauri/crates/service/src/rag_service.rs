@@ -4,7 +4,6 @@
 
 use database;
 use database::models::{ChunkResult, DocumentChunk, RetrieveParams};
-use sqlx::FromRow;
 use tracing::info;
 
 // ======================== 文本切片引擎 ========================
@@ -91,68 +90,33 @@ pub struct RAGRetriever;
 
 impl RAGRetriever {
     /// 执行 RAG 语义检索
+    ///
+    /// 签名与返回类型保持不变，内部委托给混合路由内核（`crate::retrieval`）：
+    /// `route_enabled = false`（默认）时 `LegacyScanLane` 逐字复用改造前的 SQL，
+    /// 结果与改造前**逐字段一致**（设计文档 §5.2.1 / TODO #55）。
+    ///
+    /// # Errors
+    ///
+    /// 配置非法、通道失败、回表失败。
     pub async fn retrieve(params: &RetrieveParams) -> Result<Vec<ChunkResult>, String> {
-        let pool = database::get_read_pool().map_err(|e| format!("数据库连接失败: {}", e))?;
-        let prefix = database::schema_prefix();
+        crate::retrieval::hybrid()?.retrieve(params).await
+    }
 
-        let sql = format!(
-            r#"SELECT 
-                dc.id, dc.chunk_text, dc.chunk_index,
-                COALESCE(dc.title, '') AS title,
-                COALESCE(dc.okf_type, '') AS okf_type,
-                dc.asset_id, dc.token_count,
-                0.0 AS similarity
-            FROM {}document_chunk dc
-            WHERE dc.deleted = 0
-                AND ($1::BIGINT IS NULL OR dc.tree_node_id IN (
-                    WITH RECURSIVE sub_tree AS (
-                        SELECT id FROM {}knowledge_tree WHERE id = $1 AND deleted = 0
-                        UNION ALL
-                        SELECT kt.id FROM {}knowledge_tree kt
-                        JOIN sub_tree st ON kt.parent_id = st.id
-                        WHERE kt.deleted = 0
-                    )
-                    SELECT id FROM sub_tree
-                ))
-                AND ($2::VARCHAR IS NULL OR dc.okf_type = $2)
-            ORDER BY dc.id
-            LIMIT $3"#,
-            prefix, prefix, prefix
-        );
-
-        #[derive(FromRow)]
-        struct DbChunk {
-            id: i64,
-            chunk_text: String,
-            chunk_index: i32,
-            title: String,
-            okf_type: String,
-            asset_id: i64,
-            token_count: Option<i32>,
-            similarity: Option<f64>,
-        }
-
-        let rows = sqlx::query_as::<_, DbChunk>(sqlx::AssertSqlSafe(sql))
-            .bind(params.bind_tree_node_id)
-            .bind(&params.okf_type_filter)
-            .bind(params.top_k)
-            .fetch_all(&pool)
+    /// 执行 RAG 检索，并按 `params.explain` 附带路由解释（S2 灰度排障用）
+    ///
+    /// 与 [`Self::retrieve`] 的唯一差别是返回体：`results` 逐字段一致，另带一份可选
+    /// `explanation`（`explain = true` 时才有）。灰度复盘时用它对比「同一问题在基线 /
+    /// 路由两个内核下的计划与召回」，不必改配置重启。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Self::retrieve`]；`route_mode` 非法时额外 fail-fast。
+    pub async fn retrieve_explain(
+        params: &RetrieveParams,
+    ) -> Result<crate::retrieval::RetrievalResponse, String> {
+        crate::retrieval::hybrid()?
+            .retrieve_with_explain(params)
             .await
-            .map_err(|e| format!("RAG 检索失败: {}", e))?;
-
-        Ok(rows
-            .into_iter()
-            .map(|r| ChunkResult {
-                chunk_id: r.id,
-                chunk_text: r.chunk_text,
-                chunk_index: r.chunk_index,
-                title: r.title,
-                okf_type: r.okf_type,
-                asset_id: r.asset_id,
-                similarity: r.similarity.unwrap_or(0.0),
-                token_count: r.token_count.unwrap_or(0),
-            })
-            .collect())
     }
 
     /// 对知识资产执行分片 + 向量化

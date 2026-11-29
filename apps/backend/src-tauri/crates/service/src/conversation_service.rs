@@ -446,6 +446,7 @@ impl ConversationService {
             max_tokens: 2000,
             okf_type_filter: None,
             min_similarity: 0.0,
+            ..RetrieveParams::default()
         };
         let chunks = RAGRetriever::retrieve(&params).await?;
 
@@ -500,6 +501,7 @@ impl ConversationService {
             max_tokens: 2000,
             okf_type_filter: None,
             min_similarity: 0.0,
+            ..RetrieveParams::default()
         };
         let chunks = RAGRetriever::retrieve(&params).await?;
         let cited_ids: Vec<i64> = chunks.iter().map(|c| c.asset_id).collect();
@@ -1260,6 +1262,7 @@ impl ConversationService {
             max_tokens: 2000,
             okf_type_filter: None,
             min_similarity: 0.0,
+            ..RetrieveParams::default()
         };
         let chunks = RAGRetriever::retrieve(&params).await?;
         let cited_ids: Vec<i64> = chunks.iter().map(|chunk| chunk.asset_id).collect();
@@ -1441,6 +1444,7 @@ impl ConversationService {
             max_tokens: 2000,
             okf_type_filter: None,
             min_similarity: 0.0,
+            ..RetrieveParams::default()
         };
         let chunks = RAGRetriever::retrieve(&params).await?;
         let cited_ids: Vec<i64> = chunks.iter().map(|chunk| chunk.asset_id).collect();

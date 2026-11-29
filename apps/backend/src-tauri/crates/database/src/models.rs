@@ -1207,6 +1207,30 @@ pub struct RetrieveParams {
     pub max_tokens: i32,
     pub okf_type_filter: Option<String>,
     pub min_similarity: f64,
+    /// 是否附带路由解释（S2 灰度排障用；默认 `false`，不影响既有调用）
+    #[serde(default)]
+    pub explain: bool,
+    /// 请求级模式覆写：`vector` / `graph` / `hybrid`（`None` = 按配置决策）
+    ///
+    /// 只在路由对该租户生效（`route_enabled=true` 或命中 `route_allowlist`）时
+    /// 才被采纳，否则内核忽略它——`route_enabled=false` 的逐字段等价不可被破坏。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_mode: Option<String>,
+}
+
+impl Default for RetrieveParams {
+    fn default() -> Self {
+        Self {
+            question: String::new(),
+            bind_tree_node_id: None,
+            top_k: 5,
+            max_tokens: 4096,
+            okf_type_filter: None,
+            min_similarity: 0.0,
+            explain: false,
+            route_mode: None,
+        }
+    }
 }
 
 /// 单据编号规则配置
@@ -1283,7 +1307,7 @@ pub struct OpsConnection {
     /// 是否允许容器终端（默认关闭；`open_session` 必须校验为 1）
     pub exec_enabled: i16,
     pub last_collect_at: Option<DateTime<Utc>>, //最近一次采集时间
-    pub last_error: Option<String>,      //最近一次失败原因
+    pub last_error: Option<String>,             //最近一次失败原因
     #[serde(
         serialize_with = "opt_i64_to_string",
         deserialize_with = "opt_i64_from_string"
@@ -1355,10 +1379,10 @@ pub struct OpsSshTarget {
     )]
     pub asset_id: Option<i64>, //软引用资产台账
     pub description: Option<String>,
-    pub connect_timeout_secs: i32, //连接超时（秒）
-    pub enabled: i16,              //启用标记：1=启用 0=停用
+    pub connect_timeout_secs: i32,                //连接超时（秒）
+    pub enabled: i16,                             //启用标记：1=启用 0=停用
     pub last_connected_at: Option<DateTime<Utc>>, //最近一次成功连接时间
-    pub last_error: Option<String>, //最近一次失败原因
+    pub last_error: Option<String>,               //最近一次失败原因
     #[serde(
         serialize_with = "opt_i64_to_string",
         deserialize_with = "opt_i64_from_string"
@@ -1384,7 +1408,7 @@ pub struct OpsSshSession {
     pub target_id: i64, //软引用 ops_ssh_target.id
     #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
     pub user_id: i64, //发起会话的用户
-    pub state: String,           //opening / active / closed / failed
+    pub state: String, //opening / active / closed / failed
     pub client_ip: Option<String>,
     pub started_at: Option<DateTime<Utc>>,
     pub ended_at: Option<DateTime<Utc>>,

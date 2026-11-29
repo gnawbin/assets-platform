@@ -35,6 +35,9 @@ ops-exec.workspace = true
 remote-shell = {workspace = true, features = ["ssh"]}
 rand.workspace = true
 reqwest.workspace = true
+# 混合路由检索内核（路由决策 / RRF 融合 / 通道端口）；IO 适配器在本 crate 的
+# `retrieval` 模块：LegacyScanLane（现状复刻）、SqlChunkHydrator（回表取正文）
+retrieval.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true

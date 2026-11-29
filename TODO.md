@@ -243,16 +243,30 @@
 > 关闭某条时把结论同步到设计文档 §16 变更记录，并保持本节 `[x]` + 日期。
 
 ### R0：契约冻结（2 人日）
-- [ ] **54.** 新增 `crates/retrieval`（`types` / `route` / `fusion` / `policy` / `port` / `error`）+ 根 `Cargo.toml` 登记；依赖只允许 serde / serde_json / thiserror / async-trait
+- [x] **54.** 新增 `crates/retrieval`（`types` / `route` / `fusion` / `policy` / `port` / `retrieve` / `error`）+ 根 `Cargo.toml` 登记；依赖只允许 serde / serde_json / thiserror / async-trait
   - 验收：`cargo check -p retrieval` 通过；`cargo tree -d` 不新增 `sqlx` / `pgvector` / `opentelemetry` 副本
+  - 2026-11-28 完成：`cargo test -p retrieval` → **25 passed**（`route_plan` 11 / `fusion_rrf` 9 / `retriever` 5）；`cargo clippy -p retrieval --all-targets` 零告警
+  - 偏差：`plan_hash` 用 **FNV-1a 64**（16 字符）替代设计文档原稿的 `sha256`——依赖白名单里没有 `sha2` / `hex`，缓存判别不需要密码学强度；设计文档 §4.6 / §9.1 已同步
 
 ### R1：现状打平（3 人日）
-- [ ] **55.** `LegacyScanLane` 逐字复刻 `rag_service.rs:94` 现有 SQL（含 `0.0 AS similarity`、`ORDER BY dc.id`）；`RAGRetriever::retrieve` 委托 `HybridRetriever`，签名与返回类型不变
+- [x] **55.** `LegacyScanLane` 逐字复刻 `rag_service.rs:94` 现有 SQL（含 `0.0 AS similarity`、`ORDER BY dc.id`）；`RAGRetriever::retrieve` 委托 `HybridRetriever`，签名与返回类型不变
   - 验收：`conversation_service.rs`（4 处）、`workflow/agent.rs:543`、`rag_commands` 的返回结果与改造前逐字段一致（golden test）
+  - 2026-11-28 完成：`crates/service/src/retrieval/`（`config` / `vector_lane` / `hydrate` / `mod`），`RAGRetriever::retrieve` 只剩一行委托 `crate::retrieval::hybrid()?.retrieve(params).await`（签名与 `Result<_, String>` 不变）
+  - 验收口径：`cargo test -p service --lib retrieval` → **18 passed**；`cargo clippy -p service -p retrieval --all-targets` 零新增告警
+  - golden：`mod.rs::route_disabled_matches_legacy_exactly` 逐字段比对（含 `similarity` 恒 0.0、`ORDER BY dc.id` 顺序、`token_count` 空值按 0），另有 `route_disabled_ignores_per_doc_cap`（基线不因 `per_doc_chunk_cap` 丢召回）与 `route_enabled_applies_per_doc_cap`（证明开关确实改变行为）
+  - 落地细节：SQL 文本冻结在 `vector_lane.rs::LEGACY_SQL_TEMPLATE` / `hydrate.rs::HYDRATE_SQL_TEMPLATE`，单测断言 `0.0 AS similarity`、`ORDER BY dc.id`、`LIMIT $3`；`hydrate::assemble` 显式按融合顺序重排（`= ANY()` 行序不保证）
+  - 已知差异（不影响基线）：`top_k <= 0` 提前返回空（改造前是 `LIMIT 0`）；`min_similarity` 仍不生效（改造前 SQL 里也没有该谓词，R2/R5 真实向量通道再启用）
+  - 待办：`DocChunkPort` / `RagChunkLane` 待 embedding 服务就绪（`NoopDocChunkPort` 占位），图通道仍 `NoopGraphLane`（R3）
 
 ### R2：路由引擎 + 影子（4 人日）
-- [ ] **56.** `RouteEngine::plan()`（7 类信号 + 固定顺序规则）+ `policy.rs` 词表 + `route_shadow_enabled` 差异日志
+- [x] **56.** `RouteEngine::plan()`（7 类信号 + 固定顺序规则）+ `policy.rs` 词表 + `route_shadow_enabled` 差异日志
   - 验收：同输入 1000 次 `plan` 序列化逐字节一致；影子差异可解释、无 panic，连续 3 天
+  - 2026-11-28 完成（内核）：`crates/retrieval/src/route.rs`（§4.3 决策表顺序短路）+ `policy.rs`（关系/描述/模态词表、锚点发现），`tests/route_plan.rs::plan_is_deterministic_over_1000_runs` 已绿
+  - 2026-11-28 完成（影子接线）：`crates/service/src/retrieval/shadow.rs`（`ShadowProbe` / `compare` / `ShadowDiff`）+ `RetrievalService::with_lanes`；`RetrievalSettings::shadow_active()` 只在 `route_shadow_enabled=true` **且** `route_enabled=false`（S1）时装配
+  - 纯旁路四条保证：① 先回表、再投递影子任务，返回体与影子无关；② `tokio::spawn` 前快照 `database::current_schema_name()`，任务内 `with_schema` 重建租户作用域（`tokio::task_local!` 不跨 spawn 继承，跨租户红线）；③ 在途上限 `MAX_SHADOW_INFLIGHT=8`，超限跳过；④ 超时 = `route_latency_budget_ms`，失败只 `warn`
+  - 差异可解释：`ShadowDiff`（`added` / `removed` / `rank_moved` / `kept` + id 样本 + 影子 `plan_hash` / `reasons`）；`rag_shadow_diff_total` 以结构化日志字段输出（仓库当前只有 OTel tracer、无 meter 抽象，接 meter 时只改 `ShadowDiff::emit`）
+  - 验收口径：`cargo test -p service --lib retrieval` → **31 passed**；`cargo test -p service --lib` → **131 passed**；`cargo test -p retrieval` → **25 passed**（`route_plan` 11 / `fusion_rrf` 9 / `retriever` 5）
+  - 已知缺口：① 图通道仍是 `NoopGraphLane`，S1 的影子计划恒为「冷启动回落单通道」，此时差异只来自 `per_doc_chunk_cap` / 预算，图通道带来的真实差异要等 R3；② `compare()` 只按 `chunk_id` 序列计数，`plan_hash` 变了但结果没变时 `diff_total = 0`（需另看日志里的 `plan_hash` / `reasons` 字段）；③ 未采延迟指标（影子耗时不计入任何 P95），接入 meter 时补
 
 ### R3：图通道（5 人日，依赖内核 Phase 2/3）
 - [ ] **57.** `GraphLaneImpl`（构图 / moka 快照 / `k_hop` / `trust_scores` / 权限剪枝 / 降级）+ `NoopGraphLane` 兜底
@@ -264,9 +278,32 @@
   - 验收：回填跑两次 `node_id` 不变；未回填行被跳过并计数
 
 ### R5：融合与信任重排（4 人日）
-- [ ] **59.** RRF（k=60）+ doc 级 trust 加成（λ=0.2）+ `per_doc_chunk_cap=3` + 稳定排序 + 预算截断
+- [x] **59.** RRF（k=60）+ doc 级 trust 加成（λ=0.2）+ `per_doc_chunk_cap=3` + 稳定排序 + 预算截断
   - 验收：单通道模式排序 == 向量原始序；cap / 去重 / 预算单测全绿
+  - 2026-11-28 完成：`crates/retrieval/src/fusion.rs`，`fusion_rrf.rs` 9 条单测覆盖 §6.3.1 算例（A>B>C）、去重、`min_trust` 门槛、cap、预算与并列稳定
+  - 注：生产放行仍需 R3/R4 就绪（图通道 + `doc_meta.node_id`），`route_enabled=false` 期间不改变线上行为
 
 ### R6：多模态 + 自动边 + 灰度（5 人日）
 - [ ] **60.** `source_type` / 时间窗下推；`rag_doc_relation` 生成与评估；影子 → 白名单 → 全量三级灰度
   - 验收：离线集 `recall@10` 相对基线 +5%，`P95` 增量 ≤ 15%，`recall@5` 不下降；描述型问题结果与单通道一致
+
+### S2 灰度就绪包（R2 收尾，2 人日）
+- [x] **61.** S2 灰度就绪包：可观测性 + `explain` / `route_mode` 覆写 + `route_allowlist` 白名单 + 反向影子
+  - [x] **61a.** 可观测性：内核按通道采 `LaneReport`（`top_k` / `hits` / `ms` / `degraded`），`RetrievalOutcome` 补 `elapsed_ms` / `rerank_moved`；service 侧 `retrieval::log_retrieval` 输出 `rag_retrieve_total`、`rag_lane_latency_ms_vector|graph`、`rag_rerank_moved_total`、`rag_truncated_total`（+ `truncated_by_cap` / `truncated_by_budget`）与 `degraded` 告警
+    - 内核红线：`retrieval` 只多一个 `std::time::Instant`，**不引入任何聚合 / 依赖**；门槛判定与指标汇总留在 service
+    - `rerank_moved` 只统计「向量通道与融合结果**都存在**的分片」，图通道新增召回不计入——否则「重排」与「新增召回」两个指标混在一起，无法判断是排序变差还是召回变好
+    - 仓库当前只有 OTel tracer、没有 meter 抽象，指标以 tracing 字段输出；接 meter 时只改 `log_retrieval` / `ShadowDiff::emit`
+  - [x] **61b.** `explain` / `route_mode`：`RetrieveParams` 加 `#[serde(default)] explain: bool` 与 `#[serde(default)] route_mode: Option<String>`（`impl Default` 兜住 6 个既有构造点）；`RetrievalQuery::with_mode` → `RouteEngine::plan_with_override`；新增 `explain::RouteExplain`（`engine` / `mode` / `plan_hash` / `policy_version` / `reasons` 中文短句 / `lanes` / `elapsed_ms` / `rerank_moved` / `merged` / 截断计数 / `degraded`）
+    - 优先级红线：`route_enabled=false` 时覆写被忽略（内核先短路 `RouteDisabled`），`plan_hash` 与改造前逐字节一致（`route_disabled_matches_legacy_exactly` 仍绿）
+    - 覆写改变 `mode` / `lanes` / `trust` ⇒ **必须**改变 `plan_hash`（缓存 key），归因记 `RouteReason::ExplicitMode`（未新增变体）
+    - `explain` 只在 `explain=true` 时构造；`RAGRetriever::retrieve` 签名不变，新增 `RAGRetriever::retrieve_explain` → `RetrievalResponse { results, explanation }`
+    - `route_mode` 非法值 fail-fast（`invalid_route_mode_is_rejected`）：A/B 对照时静默忽略会让运维误以为覆写生效
+  - [x] **61c.** `route_allowlist` 白名单：`[rag] route_allowlist = "tenant_a,tenant_b"`（扁平字符串 → `RAG_ROUTE_ALLOWLIST`），解析期去空 / 去重 / 小写归一，校验期只允许 `[a-z0-9_]`、不以数字开头、≤63 字符（会拼进 `schema_prefix()`，必须启动期拦住）
+    - 同一 `RetrievalService` 并存两个内核：`baseline`（`enabled=false` + `cap=usize::MAX`，**恒定不变**）与 `routed`（`enabled=true` + 配置 cap）；`select(schema)` 是唯一分发点（`allowlist_selects_routed_for_listed_schema` / `unlisted_schema_stays_baseline`）
+    - 空白名单 = 不构造路由内核 = **瞬时回滚**（`clearing_allowlist_rolls_back`）；未列入租户的召回口径不受灰度影响（基线 `per_doc_chunk_cap = usize::MAX`）
+    - 预算口径随租户切换：基线不按 token 截断（`i32::MAX`），路由租户用调用方预算（`budget_for(routed, …)`）
+  - [x] **61d.** 反向影子：`ShadowProbe` 持有基线 / 路由**两个内核**（`Arc` 复用服务实例，避免影子跑另一份策略），每次只跑「真实执行的反面」；新增 `EngineKind::{Baseline,Routed}` + `opposite()`，日志补 `executed_engine` / `shadow_kind`
+    - 名单内租户量「放开后丢了什么」，名单外租户仍量「若开启会怎样」（`shadow_runs_the_opposite_engine` / `shadow_direction_follows_selection`）
+    - 纯旁路四条保证不变：先回表再投递、`spawn` 前快照 schema 并在任务内重建、在途上限 8、超时 = `route_latency_budget_ms`、失败只 `warn`
+  - 验收口径（2026-11-28，全部实跑）：`cargo test -p retrieval` → **29 passed**（`route_plan` 13 / `fusion_rrf` 9 / `retriever` 7，较 S1 的 25 条 +4）；`cargo test -p service --lib retrieval` → **47 passed**（31 → 47）；`cargo test -p service --lib` → **147 passed**（131 → 147）；`cargo clippy -p service -p retrieval --all-targets` 零新增告警（`retrieval` / `service` 新代码 0 warning，其余为既有告警）；`cargo check -p workflow -p assets-platform --lib` 通过（证明 6 个 `RetrieveParams` 构造点 + `retrieve_explain` 接线可编译）
+  - 已知缺口：① 图通道仍是 `NoopGraphLane`，影子计划仍恒为「冷启动回落单通道」，图通道真实差异等 R3；② 指标只有日志字段，没有 dashboard / 告警规则；③ `explain` 尚未接到 Tauri command（前端需要时把两个新字段透传即可）

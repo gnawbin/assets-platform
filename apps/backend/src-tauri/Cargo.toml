@@ -53,6 +53,9 @@ parser = {path = "crates/parser"}
 # 远程终端传输：只放 SSH 协议与字节流（零 HTTP / 零数据库），
 # 会话编排、审计与 WebSocket 桥接在 service / api 层
 remote-shell = {path = "crates/remote-shell"}
+# 混合路由检索：纯逻辑（路由决策 / RRF 融合 / 通道端口 trait），零数据库、零 HTTP；
+# 向量与图谱的 IO 适配器在 service 侧实现，内核 trustgraph-lite 不被本 crate 依赖
+retrieval = {path = "crates/retrieval"}
 service = {path = "crates/service"}
 # 轻量级信任/知识图谱内核：纯内存、零 IO；service 负责从 knowledge_relation 构建图后传入
 trustgraph-lite = {path = "crates/trustgraph-lite"}

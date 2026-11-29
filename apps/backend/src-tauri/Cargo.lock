@@ -10636,6 +10636,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "retrieval"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "rfc6979"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11593,6 +11603,7 @@ dependencies = [
  "rand 0.10.3",
  "remote-shell",
  "reqwest 0.13.5",
+ "retrieval",
  "sandbox",
  "sandbox-cube",
  "sandbox-openshell",

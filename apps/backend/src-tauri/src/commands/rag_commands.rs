@@ -50,6 +50,7 @@ pub async fn test_rag_retrieval(
         max_tokens: 2000,
         okf_type_filter: None,
         min_similarity: 0.0,
+        ..database::models::RetrieveParams::default()
     };
 
     RAGRetriever::retrieve(&params).await

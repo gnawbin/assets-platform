@@ -19,6 +19,8 @@ pub mod ops_service;
 pub mod process_service;
 pub mod rag_service;
 pub mod register_service;
+// 混合路由检索：RAGRetriever 门面的内核（设计文档 docs/知识库模块/混合路由（Hybrid Routing）架构设计方案.md）
+pub mod retrieval;
 pub mod role_service;
 pub mod sandbox_service;
 // OCSF 安全事件 → public.sys_oper_log（上游文档 §6.8 通道 2）
