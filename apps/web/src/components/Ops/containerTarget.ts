@@ -25,8 +25,10 @@ export interface ContainerWorkTarget {
     containerName: string | null;
     /** Pod 内全部容器名（K8s 容器下拉） */
     containers: string[];
-    /** 该连接是否允许终端（exec_enabled） */
+    /** 该连接是否允许终端（连接级开关 `exec_enabled`） */
     execEnabled: boolean;
+    /** 终端是否真正可用：连接级开关且服务端环境开关（OPS_CONTAINER_EXEC_ENABLED）均已开启 */
+    execAvailable: boolean;
 }
 
 function readContainerNames(attributes: Record<string, unknown> | null): string[] {
@@ -59,6 +61,7 @@ export function workTargetFromLink(
             containerName: null,
             containers: [],
             execEnabled: connection?.exec_enabled ?? false,
+            execAvailable: connection?.exec_available ?? connection?.exec_enabled ?? false,
         };
     }
     return {
@@ -72,5 +75,6 @@ export function workTargetFromLink(
         containerName: containers[0] ?? null,
         containers,
         execEnabled: connection?.exec_enabled ?? false,
+        execAvailable: connection?.exec_available ?? connection?.exec_enabled ?? false,
     };
 }

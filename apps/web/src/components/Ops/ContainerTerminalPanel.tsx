@@ -167,7 +167,16 @@ export default function ContainerTerminalPanel({ target }: ContainerTerminalPane
 
                 {error && (
                     <Alert color="red" icon={<IconAlertTriangle size={16} />}>
-                        {error}
+                        <Stack gap={4}>
+                            <Text size="sm">{error}</Text>
+                            {error.includes('未启用容器终端') && (
+                                <Text size="xs" c="dimmed">
+                                    排查步骤：① 服务端 .env.toml 增加 [ops_container] exec_enabled = true
+                                    ② 重启服务端（进程内缓存，热改环境变量无效）③ 连接管理里勾选「允许容器终端」
+                                    ④ 确认账号具备 ops:terminal:exec 权限点。
+                                </Text>
+                            )}
+                        </Stack>
                     </Alert>
                 )}
                 {!error && exitCode === 127 && (

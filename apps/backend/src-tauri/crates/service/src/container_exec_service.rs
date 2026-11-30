@@ -409,7 +409,9 @@ pub async fn open_session(
     client_ip: Option<String>,
 ) -> Result<i64, String> {
     if !config().enabled {
-        return Err("未启用容器终端（OPS_CONTAINER_EXEC_ENABLED=false）".to_string());
+        return Err("未启用容器终端（服务端 OPS_CONTAINER_EXEC_ENABLED=false，\
+             请在 .env.toml 的 [ops_container] 段设置 exec_enabled = true 后重启服务端）"
+            .to_string());
     }
     let limit = config().max_sessions_per_user;
     let active = session_count_for_user(user_id);

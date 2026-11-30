@@ -76,13 +76,14 @@ export default function ContainerDetailDrawer({
                         <ContainerStatsPanel key={`stats-${target.uid}`} target={target} />
                     </Tabs.Panel>
                     <Tabs.Panel value="terminal" pt="sm">
-                        {target.execEnabled ? (
+                        {target.execAvailable ? (
                             <ContainerTerminalPanel key={`terminal-${target.uid}`} target={target} />
                         ) : (
                             <Stack gap="xs">
                                 <Alert color="yellow" icon={<IconAlertTriangle size={16} />}>
-                                    该连接未允许容器终端：请在「连接管理 → 编辑」中勾选「允许容器终端」，
-                                    并确认服务端已设置 `OPS_CONTAINER_EXEC_ENABLED=true`。
+                                    {target.execEnabled
+                                        ? '服务端未启用容器终端（OPS_CONTAINER_EXEC_ENABLED=false）：请运维在服务端 .env.toml 的 [ops_container] 段设置 exec_enabled = true 并重启服务端。'
+                                        : '该连接未允许容器终端：请在「连接管理 → 编辑」中勾选「允许容器终端」，并确认服务端已设置 `OPS_CONTAINER_EXEC_ENABLED=true`。'}
                                 </Alert>
                                 <Text size="xs" c="dimmed">
                                     日志与性能不受影响，可继续使用；scratch / distroless 镜像即使打开开关也无法进入 shell。
