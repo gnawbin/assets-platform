@@ -79,6 +79,9 @@ fn candidates_for_log(candidates: &[PathBuf]) -> String {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // 必须在任何 TLS 使用之前安装进程级 rustls provider（reqwest / tonic / sqlx 共用）
+    utils::tls::install_rustls_crypto_provider();
+
     // 1. 日志系统（OTel 在配置加载后再初始化，需要读取 OTEL_* 环境变量）
     if let Err(e) = utils::logging::init_tracing() {
         eprintln!("日志系统初始化失败: {}", e);
@@ -136,12 +139,12 @@ mod tests {
     #[test]
     fn explicit_config_dir_wins() {
         let candidates = config_candidates_from(Some("/etc/assets-platform"));
+        // 用 PathBuf 拼接期望值：Windows 的分隔符是 `\`，断言里不能硬编码 `/`
+        let expected = PathBuf::from("/etc/assets-platform").join(".env.toml");
         assert_eq!(
-            candidates
-                .first()
-                .map(|p| p.display().to_string())
-                .as_deref(),
-            Some("/etc/assets-platform/.env.toml")
+            candidates.first(),
+            Some(&expected),
+            "ASSETS_CONFIG_DIR 应排在最前"
         );
     }
 

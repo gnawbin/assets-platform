@@ -23,6 +23,10 @@ fn load_env() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 必须在任何 TLS 使用之前安装进程级 rustls provider（reqwest / tonic / sqlx 共用）；
+    // 桌面入口 main.rs 直接调用本函数，因此这里覆盖桌面与 mobile entry。
+    utils::tls::install_rustls_crypto_provider();
+
     // 应用启动时加载 .env 环境变量
     load_env();
 

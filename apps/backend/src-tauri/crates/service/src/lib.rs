@@ -30,3 +30,18 @@ pub mod session_service;
 pub mod ssh_service;
 pub mod tenant_service;
 pub mod user_service;
+
+#[cfg(test)]
+mod tls_provider_tests {
+    /// 复现 `Could not automatically determine the process-level CryptoProvider`。
+    ///
+    /// 本 crate 同时依赖 `utils` 与 `reqwest`，是运行时**第一次构造 reqwest Client**
+    /// 的真实路径（LLM 调用 / 文档解析）；安装 provider 后构造必须成功。
+    #[test]
+    fn reqwest_client_builds_after_provider_install() {
+        utils::tls::install_rustls_crypto_provider();
+        reqwest::Client::builder()
+            .build()
+            .expect("安装 ring provider 后 reqwest Client 构造不应失败");
+    }
+}

@@ -3,15 +3,16 @@
 //! 提供 PostgreSQL 数据库的连接池管理、连接测试和数据初始化功能
 //! 支持读写分离：主库（写）+ 多个从库（读，加权轮询负载均衡）
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use sqlx::{
-    postgres::{PgConnectOptions, PgPoolOptions},
     PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
 };
 // `close()`（主动释放独占连接）来自 `Connection` trait，必须显式引入
 use sqlx::Connection as _;
+use std::net::{IpAddr, ToSocketAddrs};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock};
@@ -95,21 +96,67 @@ impl Default for PostgresConfig {
     }
 }
 
+/// 解析数字型配置项
+///
+/// 未配置时用 `default`；配置了但非法则**报错**而不是静默回落——
+/// 后者正是「改了 `.env.toml` 却没生效」这类问题难排查的根源。
+fn parse_setting<T, F>(get: &F, key: &str, default: T) -> Result<T>
+where
+    T: FromStr,
+    T::Err: std::fmt::Display,
+    F: Fn(&str) -> Option<String>,
+{
+    match get(key) {
+        Some(raw) => raw
+            .parse::<T>()
+            .map_err(|e| anyhow!("Invalid {key}={raw}: {e}")),
+        None => Ok(default),
+    }
+}
+
 impl PostgresConfig {
     /// 从环境变量创建配置
+    ///
+    /// 连接池参数（`max_connections` / `min_connections` / `connect_timeout` / `idle_timeout`）
+    /// 曾只写在 `.env.toml` 而本函数未读取 → 配置静默失效（永远走 `Default`），
+    /// 于是把 `connect_timeout` 调大也毫无作用。2026-11-30 起全部可配置。
     pub fn from_env() -> Result<Self> {
-        let host = std::env::var("PG_HOST").unwrap_or_else(|_| "localhost".to_string());
-        let port = std::env::var("PG_PORT")
-            .unwrap_or_else(|_| "5432".to_string())
-            .parse::<u16>()
-            .map_err(|e| anyhow!("Invalid PG_PORT: {}", e))?;
-        let database =
-            std::env::var("PG_DATABASE").unwrap_or_else(|_| "assets_platform".to_string());
-        let username = std::env::var("PG_USERNAME").unwrap_or_else(|_| "postgres".to_string());
-        let password = std::env::var("PG_PASSWORD").unwrap_or_else(|_| "postgres".to_string());
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
 
-        // 从环境变量读取从库配置（格式：READ_HOSTS="host1:port1:weight1,host2:port2:weight2"）
-        let read_replicas = Self::parse_read_replicas_from_env();
+    /// 用「键 → 值」查询函数构建配置（便于单测，不触碰进程环境变量）
+    ///
+    /// 前缀兼容：`PG_*` 优先，缺失时回退 `POSTGRES_*`——`.env.toml` 的 `[postgres]` 段
+    /// 会由 `bootstrap::config::apply_table` 同时写入这两套变量。
+    pub fn from_lookup<F>(lookup: F) -> Result<Self>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let get = |key: &str| -> Option<String> {
+            let legacy = key
+                .strip_prefix("PG_")
+                .map(|rest| format!("POSTGRES_{rest}"));
+            lookup(key)
+                .or_else(|| legacy.and_then(|k| lookup(&k)))
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+
+        let host = get("PG_HOST").unwrap_or_else(|| "localhost".to_string());
+        let port = parse_setting(&get, "PG_PORT", 5432u16)?;
+        let database = get("PG_DATABASE").unwrap_or_else(|| "assets_platform".to_string());
+        let username = get("PG_USERNAME").unwrap_or_else(|| "postgres".to_string());
+        let password = get("PG_PASSWORD").unwrap_or_else(|| "postgres".to_string());
+
+        let max_connections = parse_setting(&get, "PG_MAX_CONNECTIONS", 10u32)?;
+        let min_connections = parse_setting(&get, "PG_MIN_CONNECTIONS", 2u32)?;
+        // 注意：sqlx 0.9 的 `acquire_timeout` 是「从池里取一条连接」的总预算（含重试），
+        // 不是单次 TCP 建连超时；值过大只会让故障暴露得更晚。
+        let connect_timeout = parse_setting(&get, "PG_CONNECT_TIMEOUT", 30u64)?;
+        let idle_timeout = parse_setting(&get, "PG_IDLE_TIMEOUT", 300u64)?;
+
+        // 从环境变量读取从库配置（格式：PG_READ_HOSTS="host1:port1:weight1,host2:port2:weight2"）
+        let read_replicas = Self::parse_read_replicas(&get);
 
         Ok(Self {
             host,
@@ -117,15 +164,18 @@ impl PostgresConfig {
             database,
             username,
             password,
+            max_connections,
+            min_connections,
+            connect_timeout,
+            idle_timeout,
             read_replicas,
-            ..Default::default()
         })
     }
 
-    /// 从环境变量解析从库配置
-    fn parse_read_replicas_from_env() -> Vec<ReplicaConfig> {
-        let read_hosts = match std::env::var("PG_READ_HOSTS") {
-            Ok(v) if !v.is_empty() => v,
+    /// 从 `get("PG_READ_HOSTS")` 解析从库配置
+    fn parse_read_replicas(get: &impl Fn(&str) -> Option<String>) -> Vec<ReplicaConfig> {
+        let read_hosts = match get("PG_READ_HOSTS") {
+            Some(v) if !v.is_empty() => v,
             _ => return Vec::new(),
         };
 
@@ -167,44 +217,106 @@ impl PostgresConfig {
 
     /// 构建连接选项
     pub fn connect_options(&self) -> Result<PgConnectOptions> {
-        let conn_str = self.connection_string();
-        PgConnectOptions::from_str(&conn_str)
-            .map_err(|e| anyhow!("Failed to parse connection string: {}", e))
+        self.connect_options_for_host(&self.host, self.port)
     }
 
     /// 构建指定主机的连接选项
+    ///
+    /// 若 `host` 是能解析出 IPv4 的主机名（典型：Windows 上的 `localhost`），
+    /// 会通过 [`PgConnectOptions::hostaddr`] 固定到该 IPv4 地址：
+    /// - Windows 的 `localhost` 优先解析为 `::1`，而 WSL / 仅监听 IPv4 的 PostgreSQL
+    ///   在 `::1` 上是黑洞：每建一条连接要先白等约 21s 才回落到 `127.0.0.1`；
+    /// - sqlx 0.9 建池时按 `min_connections` **串行**建连，这点延迟足以超过
+    ///   `acquire_timeout`（默认 30s），报 `pool timed out while waiting for an open connection`。
+    ///
+    /// 解析不到 IPv4（IPv6-only 环境 / Unix socket 路径）时不设置 `hostaddr`，行为与旧版一致。
     pub fn connect_options_for_host(&self, host: &str, port: u16) -> Result<PgConnectOptions> {
         let conn_str = format!(
             "postgres://{}:{}@{}:{}/{}",
             self.username, self.password, host, port, self.database
         );
-        PgConnectOptions::from_str(&conn_str)
-            .map_err(|e| anyhow!("Failed to parse connection string for {}: {}", host, e))
+        let options = PgConnectOptions::from_str(&conn_str)
+            .map_err(|e| anyhow!("Failed to parse connection string for {}: {}", host, e))?;
+
+        // 注意：此处是一次启动期同步 DNS（仅主机名时发生），随后连接都复用固定 IP。
+        Ok(match resolve_ipv4(host, port) {
+            Some(ip) => options.hostaddr(ip),
+            None => options,
+        })
     }
 }
 
+/// 把主机名解析成 IPv4 地址（仅当确实能解析出 IPv4 时返回）
+///
+/// 见 [`PostgresConfig::connect_options_for_host`] 的背景说明（`localhost` → `::1` 黑洞）。
+fn resolve_ipv4(host: &str, port: u16) -> Option<IpAddr> {
+    // 已是 IP 字面量 / Unix socket 路径 / 空主机名：无需也无法再解析
+    if host.is_empty() || host.starts_with('/') || host.parse::<IpAddr>().is_ok() {
+        return None;
+    }
+
+    (host, port)
+        .to_socket_addrs()
+        .ok()?
+        .find_map(|addr| match addr.ip() {
+            IpAddr::V4(v4) => Some(IpAddr::V4(v4)),
+            IpAddr::V6(_) => None,
+        })
+}
+
 /// 创建连接池的辅助函数
+///
+/// `role` / `host` / `port` 仅用于日志与错误信息：失败时把「连哪个库、池参数多大」
+/// 一并打出来，避免只看到一句 `pool timed out` 无从下手。
 async fn create_pool(
+    config: &PostgresConfig,
+    host: &str,
+    port: u16,
+    role: &str,
     options: PgConnectOptions,
     max_connections: u32,
     min_connections: u32,
-    connect_timeout: u64,
-    idle_timeout: u64,
 ) -> Result<PgPool> {
+    let target = format!("{host}:{port}/{}", config.database);
     let pool = PgPoolOptions::new()
         .max_connections(max_connections)
         .min_connections(min_connections)
-        .acquire_timeout(Duration::from_secs(connect_timeout))
-        .idle_timeout(Duration::from_secs(idle_timeout))
+        .acquire_timeout(Duration::from_secs(config.connect_timeout))
+        .idle_timeout(Duration::from_secs(config.idle_timeout))
         .connect_with(options)
         .await
-        .map_err(|e| anyhow!("Failed to create PostgreSQL pool: {}", e))?;
+        .map_err(|e| {
+            let mut message = format!(
+                "Failed to create PostgreSQL pool（{role} {target}，min_connections={min_connections}，\
+                 acquire_timeout={}s）: {e}",
+                config.connect_timeout
+            );
+            if matches!(e, sqlx::Error::PoolTimedOut) {
+                message.push_str(
+                    "；排查：① host=localhost 时 Windows 优先解析 ::1，若数据库只监听 IPv4（WSL 等）\
+                     请把 host 改成 127.0.0.1 ② 服务端是否可达（用 psql 连该 host/port）\
+                     ③ acquire_timeout 是取连接总预算（含重试），过大会延迟故障暴露",
+                );
+            }
+            anyhow!(message)
+        })?;
 
     // 测试连接
     sqlx::query("SELECT 1")
         .fetch_one(&pool)
         .await
-        .map_err(|e| anyhow!("PostgreSQL connection test failed: {}", e))?;
+        .map_err(|e| anyhow!("PostgreSQL connection test failed（{role} {target}）: {e}"))?;
+
+    tracing::info!(
+        role,
+        host,
+        port,
+        database = %config.database,
+        max_connections,
+        min_connections,
+        acquire_timeout = config.connect_timeout,
+        "PostgreSQL 连接池已建立"
+    );
 
     Ok(pool)
 }
@@ -231,11 +343,13 @@ impl PgPoolManager {
         // 1. 创建主库连接池
         let write_options = config.connect_options()?;
         let write_pool = create_pool(
+            config,
+            &config.host,
+            config.port,
+            "主库",
             write_options,
             config.max_connections,
             config.min_connections,
-            config.connect_timeout,
-            config.idle_timeout,
         )
         .await?;
 
@@ -247,11 +361,13 @@ impl PgPoolManager {
         for replica in &config.read_replicas {
             let read_options = config.connect_options_for_host(&replica.host, replica.port)?;
             match create_pool(
+                config,
+                &replica.host,
+                replica.port,
+                "从库",
                 read_options,
                 replica.max_connections,
                 replica.min_connections,
-                config.connect_timeout,
-                config.idle_timeout,
             )
             .await
             {
@@ -402,9 +518,10 @@ pub async fn ensure_database_exists(config: &PostgresConfig) -> Result<()> {
         ..config.clone()
     };
 
-    let admin_url = admin_config.connection_string();
-    let admin_options = PgConnectOptions::from_str(&admin_url)
-        .map_err(|e| anyhow!("无法解析管理连接字符串: {}", e))?;
+    // 复用 connect_options（含 IPv4 优选），避免 Windows 上 localhost 先撞 ::1 黑洞
+    let admin_options = admin_config
+        .connect_options()
+        .map_err(|e| anyhow!("无法解析管理连接字符串: {e}"))?;
 
     // 创建临时连接池连接到默认 postgres 数据库
     let admin_pool = PgPoolOptions::new()
@@ -1292,26 +1409,154 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_read_replicas_from_env() {
-        // 模拟环境变量
-        // SAFETY: edition 2024 起 set_var/remove_var 为 unsafe；本测试只操作自己独占的变量。
-        unsafe { std::env::set_var("PG_READ_HOSTS", "192.168.1.101:5432:3,192.168.1.102:5432:1") };
-        let replicas = PostgresConfig::parse_read_replicas_from_env();
+    fn test_parse_read_replicas_multi_host() {
+        // 用纯查询闭包而不是 std::env::set_var：测试并发执行时不互相踩环境变量
+        let replicas = PostgresConfig::parse_read_replicas(&|key: &str| {
+            (key == "PG_READ_HOSTS")
+                .then(|| "192.168.1.101:5432:3,192.168.1.102:5432:1".to_string())
+        });
         assert_eq!(replicas.len(), 2);
         assert_eq!(replicas[0].host, "192.168.1.101");
         assert_eq!(replicas[0].port, 5432);
         assert_eq!(replicas[0].weight, 3);
         assert_eq!(replicas[1].host, "192.168.1.102");
         assert_eq!(replicas[1].weight, 1);
-        // SAFETY: 同上，清理本测试设置的变量。
-        unsafe { std::env::remove_var("PG_READ_HOSTS") };
     }
 
     #[test]
     fn test_parse_read_replicas_empty() {
-        // SAFETY: 同上，确保该变量在测试开始时不存在。
-        unsafe { std::env::remove_var("PG_READ_HOSTS") };
-        let replicas = PostgresConfig::parse_read_replicas_from_env();
+        let replicas = PostgresConfig::parse_read_replicas(&|_: &str| None);
         assert!(replicas.is_empty());
+    }
+
+    // ── 2026-11-30：`pool timed out while waiting for an open connection` 回归 ──────
+
+    /// `.env.toml` 里的连接池参数必须真正生效（此前 `from_env` 未读取，全部走默认值）
+    #[test]
+    fn pool_options_are_read_from_lookup() {
+        let values = std::collections::HashMap::from([
+            ("PG_HOST", "127.0.0.1"),
+            ("PG_PORT", "6543"),
+            ("PG_DATABASE", "demo"),
+            ("PG_USERNAME", "app"),
+            ("PG_PASSWORD", "secret"),
+            ("PG_MAX_CONNECTIONS", "42"),
+            ("PG_MIN_CONNECTIONS", "3"),
+            ("PG_CONNECT_TIMEOUT", "7"),
+            ("PG_IDLE_TIMEOUT", "60"),
+        ]);
+
+        let config = PostgresConfig::from_lookup(|key| values.get(key).map(ToString::to_string))
+            .expect("配置应解析成功");
+
+        assert_eq!(config.host, "127.0.0.1");
+        assert_eq!(config.port, 6543);
+        assert_eq!(config.database, "demo");
+        assert_eq!(config.username, "app");
+        assert_eq!(config.password, "secret");
+        assert_eq!(config.max_connections, 42);
+        assert_eq!(config.min_connections, 3);
+        assert_eq!(config.connect_timeout, 7);
+        assert_eq!(config.idle_timeout, 60);
+    }
+
+    /// `bootstrap::config` 会同时写 `PG_*` 与 `POSTGRES_*`，缺前者时后者必须兜住
+    #[test]
+    fn postgres_prefix_is_accepted_as_fallback() {
+        let config = PostgresConfig::from_lookup(|key| match key {
+            "POSTGRES_DATABASE" => Some("legacy".to_string()),
+            "POSTGRES_CONNECT_TIMEOUT" => Some("45".to_string()),
+            _ => None,
+        })
+        .expect("POSTGRES_* 回退应生效");
+
+        assert_eq!(config.database, "legacy");
+        assert_eq!(config.connect_timeout, 45);
+        assert_eq!(config.max_connections, 10, "未配置时沿用默认值");
+    }
+
+    /// 配错的值必须报错，而不是静默回落（否则又变成「改了不生效」）
+    #[test]
+    fn invalid_pool_option_fails_loudly() {
+        let err = PostgresConfig::from_lookup(|key| {
+            (key == "PG_CONNECT_TIMEOUT").then(|| "abc".to_string())
+        })
+        .expect_err("非法 PG_CONNECT_TIMEOUT 应报错");
+
+        assert!(err.to_string().contains("PG_CONNECT_TIMEOUT"), "{err}");
+    }
+
+    #[test]
+    fn resolve_ipv4_skips_ip_literals_and_socket_paths() {
+        assert_eq!(resolve_ipv4("127.0.0.1", 5432), None);
+        assert_eq!(resolve_ipv4("::1", 5432), None);
+        assert_eq!(resolve_ipv4("/var/run/postgresql", 5432), None);
+        assert_eq!(resolve_ipv4("", 5432), None);
+    }
+
+    /// Windows 的 `localhost` 会先解析出 `::1`；能解析出 IPv4 时必须优先固定 IPv4
+    #[test]
+    fn resolve_ipv4_prefers_ipv4_for_localhost() {
+        if let Some(ip) = resolve_ipv4("localhost", 5432) {
+            assert!(ip.is_ipv4(), "应优先返回 IPv4: {ip}");
+        }
+    }
+
+    /// 连接选项要真正把 IPv4 固定进 `hostaddr`（修复建池超时的关键）
+    #[test]
+    fn connect_options_pin_ipv4_hostaddr() {
+        let config = PostgresConfig {
+            host: "localhost".to_string(),
+            ..Default::default()
+        };
+        // 环境里 localhost 没有 IPv4 记录（如纯 IPv6 容器）时跳过
+        let Some(expected) = resolve_ipv4("localhost", config.port) else {
+            return;
+        };
+
+        let options = config.connect_options().expect("连接串应可解析");
+        let debug = format!("{options:?}");
+        assert!(
+            debug.contains(&format!("hostaddr: Some({expected})")),
+            "hostaddr 未固定为 IPv4: {debug}"
+        );
+    }
+
+    /// 真实建池冒烟（默认忽略，需要本机 PostgreSQL）
+    ///
+    /// 刻意用 `host = "localhost"` 走一遍 `resolve_ipv4` + `create_pool`
+    /// （`min_connections = 2` 会串行建两条连接）：若 `::1` 黑洞未被规避，
+    /// Windows 上耗时会超过 `acquire_timeout` 并以 `PoolTimedOut` 失败。
+    ///
+    /// 运行：`$env:PG_PASSWORD='123456'; cargo test -p database pool_creation -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "需要本机 PostgreSQL（默认 127.0.0.1:5432，账号 postgres）"]
+    async fn pool_creation_with_localhost_succeeds() {
+        let mut config = PostgresConfig::from_env().expect("PG 环境变量应可解析");
+        config.host = "localhost".to_string(); // 刻意用 localhost 验证 IPv4 优选
+        config.database = DEFAULT_POSTGRES_DB.to_string(); // 一定存在的管理库
+        config.min_connections = 2;
+        config.connect_timeout = 30;
+
+        let started = std::time::Instant::now();
+        let options = config.connect_options().expect("连接串应可解析");
+        let pool = create_pool(
+            &config,
+            &config.host,
+            config.port,
+            "冒烟",
+            options,
+            config.max_connections,
+            config.min_connections,
+        )
+        .await
+        .expect("建池应成功（localhost 的 ::1 黑洞应已被规避）");
+        drop(pool);
+
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "localhost 建池耗时 {:?}，IPv4 优选可能没生效",
+            started.elapsed()
+        );
     }
 }

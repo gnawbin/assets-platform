@@ -39,6 +39,11 @@ enum Command {
 
 #[tokio::main]
 async fn main() {
+    // 本进程会通过 llm-openai 使用 reqwest，必须在任何 TLS 使用之前安装进程级 provider。
+    // 沙箱可执行体刻意不依赖 utils（会带入 OTEL / DB 等重依赖），因此直接调用 rustls。
+    // 与 server / gateway / 桌面入口保持同一策略：全仓统一 ring。
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     match Cli::parse().command {
         Command::Probe => {
             println!(

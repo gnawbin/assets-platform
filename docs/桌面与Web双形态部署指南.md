@@ -67,7 +67,8 @@ pnpm build:web
 
 ```bash
 # 0) 一次性：创建 .env.toml 里 [postgres] database 指定的库（本例 ceshi8）
-#    库不存在时 init_database 直接报错退出；库内表结构与种子数据由后端自动创建
+#    库不存在时后端会自动 CREATE DATABASE（要求该角色有 CREATEDB 权限）；
+#    库内表结构与种子数据同样由后端自动创建
 PGPASSWORD=123456 psql -h 127.0.0.1 -U postgres -c 'CREATE DATABASE ceshi8'
 
 # 1) 后端 HTTP（终端 A）——所有 /api/* 由它提供，后台形态无需图形环境
@@ -180,6 +181,75 @@ INFO bootstrap::config: 已加载 .env TOML 配置文件 config=../.env.toml
 > 失败时 `assets-server` 会额外打印一行 `排查顺序：① 是否加载 .env.toml（含当前 cwd）② PG 主机/端口/库名/密码 ③ 库是否已创建 ④ 服务端是否可达`，
 > 以及所有尝试过的候选路径（`tried=…`），排查时可直接复制。
 
+#### 3.0.3 启动约 30s 后退出：`pool timed out while waiting for an open connection`
+
+典型日志（2026-11-30 实测：Windows + WSL 里的 PostgreSQL 18）：
+
+```text
+ERROR assets_server: 数据库初始化失败，服务终止: Failed to create PostgreSQL pool（主库 localhost:5432/ceshi15，min_connections=2，acquire_timeout=30s）: pool timed out while waiting for an open connection
+```
+
+同一时刻 PostgreSQL 日志里会出现一对 `SSL error: unexpected eof while reading` +
+`could not receive data from client: Connection reset by peer`（与客户端报错只差几十毫秒，
+是 sqlx 到达 deadline 后丢弃在途连接）。
+
+成因是三个条件叠加：
+
+1. Windows 上 `localhost` 优先解析为 IPv6 `::1`，而 WSL（或任何只监听 IPv4 的实例）在 `::1` 上是**黑洞**：
+   每次建连要先白等约 21s 才回落到 `127.0.0.1`（实测 `psql -h localhost` 21.2s，`psql -h ::1` 直接 `10060` 超时）；
+2. sqlx 0.9 的 `PoolOptions::connect_with` 按 `min_connections` **串行**建连，总预算就是 `acquire_timeout`
+   （2 × 21s ≈ 42s > 默认 30s），超时即返回 `PoolTimedOut`；
+3. 此前 `PostgresConfig::from_env()` 没读 `.env.toml` 的连接池参数，把 `connect_timeout` 调成 300 也**不生效**（永远走默认 30s）。
+
+修复（2026-11-30 已内置）：
+
+| 层面 | 措施 |
+|---|---|
+| 配置 | `[postgres] host = "127.0.0.1"`（不要用 `localhost`）；`connect_timeout` 保持 30s 左右 |
+| 代码 | 主机名能解析出 IPv4 时自动用 `PgConnectOptions::hostaddr` 固定到 IPv4；IPv6-only 环境不改变原行为 |
+| 代码 | `PG_MAX_CONNECTIONS / PG_MIN_CONNECTIONS / PG_CONNECT_TIMEOUT / PG_IDLE_TIMEOUT` 真正生效，配错直接报 `Invalid PG_…` |
+
+自查命令：
+
+```bash
+# 1) localhost 的解析顺序（Windows）
+powershell -c "Resolve-DnsName localhost | Select-Object Name,Type,IPAddress"
+# 2) 用 IPv4 直连，确认服务端/账号/库没问题
+PGPASSWORD=123456 psql -h 127.0.0.1 -U postgres -d postgres -c 'select 1'
+# 3) 目标库是否存在（不存在时启动会自动建，需要 CREATEDB 权限）
+PGPASSWORD=123456 psql -h 127.0.0.1 -U postgres -lqt | cut -d'|' -f1 | grep -w <database>
+```
+
+#### 3.0.4 运行期 panic：`Could not automatically determine the process-level CryptoProvider`
+
+典型日志（`pnpm dev:server` 复现，2026-11-30）：
+
+```text
+thread 'tokio-rt-worker' panicked at rustls-0.23.40/src/crypto/mod.rs:249:14:
+Could not automatically determine the process-level CryptoProvider from Rustls crate features.
+Call CryptoProvider::install_default() before this point to select a provider manually,
+or make sure exactly one of the 'aws-lc-rs' and 'ring' features is enabled.
+```
+
+成因：依赖图里 `ring` 与 `aws-lc-rs` **同时**被启用——`reqwest 0.13` 的 `rustls` feature 会启用
+`rustls/aws-lc-rs`，而工作区又把 rustls 固定为 `ring`（sqlx / tonic / aws-smithy / kube /
+bollard 同源）。rustls 无法自动判定默认 provider，于是**第一次构造 `reqwest::Client`**
+（LLM 调用 / 文档解析 / sandbox / 更新检查）就在 worker 线程 panic。
+
+修复（2026-11-30 已内置）：
+
+| 层面 | 措施 |
+|---|---|
+| 依赖 | 工作区 `reqwest` 改用 `rustls-no-provider`；`jsonwebtoken` 改用 `rust_crypto`（JWT 只用 HS256）——`aws-lc-rs` 已从依赖图彻底移除，`aws-lc-sys` 不再需要 NASM/CMake |
+| 代码 | 各入口第一行安装 ring provider：`assets-server` / `assets-gateway` / 桌面 `run()` 调 `utils::tls::install_rustls_crypto_provider()`；`agent-runner` 直接调 `rustls` |
+
+自查：
+
+```bash
+# 应为空 —— 全仓已无任何 crate 依赖 aws-lc-rs（rustls 只剩 ring，JWT 走 rust_crypto）
+cargo tree -i aws-lc-rs
+```
+
 ### 3.1 生产 / 手动启动
 
 ```bash
@@ -223,7 +293,9 @@ API_PORT=3001 \
 | `API_PORT` | `3001` | HTTP 端口 |
 | `API_DOCS_ENABLED` | `true` | 是否暴露 `/swagger-ui`、`/api-docs/openapi.json`；生产建议 `false` |
 | `JWT_SECRET` | 代码内默认值 | **必须替换**，否则签名保护形同虚设 |
-| `PG_HOST/PG_PORT/PG_DATABASE/PG_USERNAME/PG_PASSWORD` | `localhost/5432/assets_platform/postgres/postgres` | PostgreSQL（schema 多租户） |
+| `PG_HOST/PG_PORT/PG_DATABASE/PG_USERNAME/PG_PASSWORD` | `localhost/5432/assets_platform/postgres/postgres` | PostgreSQL（schema 多租户）。`PG_HOST` **建议写 `127.0.0.1`**（Windows 上 `localhost` 会先撞 `::1` 黑洞，见 §3.0.3） |
+| `PG_MAX_CONNECTIONS` / `PG_MIN_CONNECTIONS` | `10` / `2` | 连接池上限 / 下限；建池时会串行建立 `min_connections` 条连接 |
+| `PG_CONNECT_TIMEOUT` / `PG_IDLE_TIMEOUT` | `30` / `300` | 取连接总超时（秒，含重试，对应 sqlx `acquire_timeout`）/ 空闲连接回收时间（秒） |
 | `PG_READ_HOSTS` | 空 | 只读从库，格式 `host:port:weight,...`（由 `[postgres] read_replicas` 自动生成） |
 | `S3_ENDPOINT/S3_REGION/S3_ACCESS_KEY/S3_SECRET_KEY/S3_BUCKET/S3_PUBLIC_URL` | 无 | **缺少时 HTTP 服务启动即失败**（`S3Config::from_env` 报错） |
 | `DOC_PARSER_ENABLED` | `true` | 是否拉起 Python 侧车；独立部署 doc-parser 时设为 `false` |

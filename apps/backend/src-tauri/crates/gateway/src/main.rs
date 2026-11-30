@@ -23,6 +23,9 @@ fn config_candidates() -> Vec<PathBuf> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // 必须在任何 TLS 使用之前安装进程级 rustls provider（reqwest / tonic / sqlx 共用）
+    utils::tls::install_rustls_crypto_provider();
+
     if let Err(e) = utils::logging::init_tracing() {
         eprintln!("日志系统初始化失败: {}", e);
     }
