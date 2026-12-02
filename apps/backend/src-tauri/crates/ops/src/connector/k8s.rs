@@ -27,7 +27,10 @@ use kube::core::GroupVersionKind;
 use kube::{Client, Config, Resource};
 use serde::de::DeserializeOwned;
 
-use super::{AuthKind, ConnectionConfig, ConnectionHealth, Connector};
+use super::{
+    AuthKind, ConnectionConfig, ConnectionHealth, Connector, describe_error_chain,
+    is_loopback_endpoint,
+};
 use crate::error::{FailureClass, OpsError, OpsResult};
 use crate::k8s_probe::{pod_log_params, PodLogs, PodLogsRequest, PodMetrics};
 use crate::model::{
@@ -305,7 +308,14 @@ fn map_kube_error(action: &str, err: kube::Error) -> OpsError {
         kube::Error::InferKubeconfig(err) => {
             OpsError::Config(format!("kubeconfig 解析失败：{err}"))
         }
-        other => classify_kube_transport(format!("{action} 失败：{other}")),
+        // rustls 配置阶段失败（CA PEM 非法、客户端证书/私钥不配对等）一定是 TLS 问题
+        kube::Error::RustlsTls(err) => OpsError::Tls(format!("{action} 失败：{err}")),
+        other => {
+            // 顶层 Display 只有 `client error (Connect)`，真正原因在 source 链里
+            // （`tcp connect error` / `invalid peer certificate` / `dns error`）
+            let detail = describe_error_chain(&other);
+            classify_kube_transport(format!("{action} 失败：{detail}"))
+        }
     }
 }
 
@@ -316,6 +326,10 @@ fn classify_kube_transport(message: String) -> OpsError {
         || lowered.contains("tls")
         || lowered.contains("x509")
         || lowered.contains("rustls")
+        || lowered.contains("handshake")
+        || lowered.contains("notvalidforname")
+        || lowered.contains("not valid for name")
+        || lowered.contains("invalid server name")
     {
         return OpsError::Tls(message);
     }
@@ -432,6 +446,14 @@ impl Connector for K8sConnector {
     async fn health(&self) -> OpsResult<ConnectionHealth> {
         let started = Instant::now();
         let mut health = ConnectionHealth::new(Provider::Kubernetes, self.config.endpoint.clone());
+        if is_loopback_endpoint(&self.config.endpoint) {
+            // 回环端点只在探测进程所在主机有效，且多数集群的 apiserver 证书 SAN 不含
+            // 127.0.0.1 / localhost——提前讲清楚，省掉一轮「查安全组」的弯路
+            health.warn(
+                "端点指向本机回环地址：只有采集进程所在主机（或已建立的隧道）能访问它；\
+                 服务端证书 SAN 必须包含该地址，否则 TLS 校验会失败",
+            );
+        }
 
         match self.client.apiserver_version().await {
             Ok(info) => {
@@ -1173,5 +1195,78 @@ contexts:
             namespace_status(Some("Terminating")),
             ResourceStatus::PendingOffline
         );
+    }
+
+    /// 测试用错误链底层：真实的 rustls / io 错误（Display 才带关键信息）
+    #[derive(Debug)]
+    struct LeafError(&'static str);
+
+    impl std::fmt::Display for LeafError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for LeafError {}
+
+    /// 测试用错误链外层：模拟 hyper-util 只打印 `client error (Connect)`
+    #[derive(Debug)]
+    struct WrapError {
+        message: &'static str,
+        source: LeafError,
+    }
+
+    impl std::fmt::Display for WrapError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.message)
+        }
+    }
+
+    impl std::error::Error for WrapError {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.source)
+        }
+    }
+
+    /// 组装一个与真实链路同构的 `kube::Error::Service`
+    fn service_error(leaf: &'static str) -> kube::Error {
+        kube::Error::Service(Box::new(WrapError {
+            message: "client error (Connect)",
+            source: LeafError(leaf),
+        }))
+    }
+
+    #[test]
+    fn transport_failure_keeps_source_chain() {
+        let err = map_kube_error(
+            "GET /version",
+            service_error("由于目标计算机积极拒绝，无法连接。 (os error 10061)"),
+        );
+        let message = err.to_string();
+        assert!(message.contains("client error (Connect)"), "{message}");
+        assert!(
+            message.contains("os error 10061"),
+            "必须保留 source 链里的真实原因：{message}"
+        );
+        assert_eq!(err.classify(), FailureClass::Network);
+    }
+
+    #[test]
+    fn certificate_hostname_mismatch_is_tls() {
+        let err = map_kube_error(
+            "GET /version",
+            service_error("invalid peer certificate: NotValidForName"),
+        );
+        assert_eq!(err.classify(), FailureClass::Tls);
+        assert!(err.to_string().contains("NotValidForName"), "{err}");
+    }
+
+    #[test]
+    fn dns_failure_is_classified() {
+        let err = map_kube_error(
+            "GET /version",
+            service_error("dns error: failed to lookup address information"),
+        );
+        assert_eq!(err.classify(), FailureClass::Dns);
     }
 }

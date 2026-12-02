@@ -274,6 +274,13 @@ export default function OpsConnectionsPage() {
                                 <Text size="xs">版本：{health.server_version ?? "—"} / API：{health.api_version ?? "—"} / 耗时：{health.latency_ms} ms</Text>
                                 <Text size="xs">归类：{health.failure_class}（{health.failure_hint}）</Text>
                                 {health.error && <Text size="xs" mt={4}>{health.error}</Text>}
+                                {health.warnings.length > 0 && (
+                                    <Stack gap={2} mt={6}>
+                                        {health.warnings.map((warning, index) => (
+                                            <Text key={index} size="xs" c="yellow.7">提示：{warning}</Text>
+                                        ))}
+                                    </Stack>
+                                )}
                             </Alert>
                         )}
                         <Group justify="flex-end">

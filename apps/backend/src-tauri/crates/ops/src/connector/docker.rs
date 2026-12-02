@@ -32,7 +32,7 @@ use bollard::query_parameters::{
 use bollard::{API_DEFAULT_VERSION, ClientVersion};
 use futures::StreamExt;
 
-use super::{AuthKind, ConnectionConfig, ConnectionHealth, Connector};
+use super::{AuthKind, ConnectionConfig, ConnectionHealth, Connector, describe_error_chain};
 use crate::error::{FailureClass, OpsError, OpsResult};
 use crate::probe::{
     ContainerLogLine, ContainerLogs, ContainerLogsRequest, ContainerStats, LogStream,
@@ -309,7 +309,7 @@ fn map_ctor_error(err: BollardError) -> OpsError {
             "Docker socket 不存在：{path}（Docker Desktop / dockerd 是否已启动？）"
         ));
     }
-    classify_transport(err.to_string())
+    classify_transport(describe_error_chain(&err))
 }
 
 /// 请求期错误（401/403/超时/JSON 解析 ...）
@@ -325,7 +325,9 @@ fn map_request_error(action: &str, err: BollardError) -> OpsError {
             _ => OpsError::Api(format!("{action} 失败：HTTP {status_code} {message}")),
         };
     }
-    let message = format!("{action} 失败：{err}");
+    // bollard 的 `HyperLegacyError` 同样只打印顶层 `client error (Connect)`，
+    // 真实原因（tcp connect error / 证书校验 / 超时）在 source 链里
+    let message = format!("{action} 失败：{}", describe_error_chain(&err));
     let lowered = message.to_ascii_lowercase();
     if lowered.contains("json") || lowered.contains("deserialize") {
         return OpsError::Parse(message);
@@ -340,6 +342,10 @@ fn classify_transport(message: String) -> OpsError {
         || lowered.contains("tls")
         || lowered.contains("ssl")
         || lowered.contains("unknown issuer")
+        || lowered.contains("handshake")
+        || lowered.contains("x509")
+        || lowered.contains("notvalidforname")
+        || lowered.contains("not valid for name")
     {
         return OpsError::Tls(message);
     }
@@ -1693,6 +1699,31 @@ mod tests {
         assert!(stats.blkio_read_bytes.is_none(), "无块设备统计时应为 None");
         let percent = stats.cpu_percent.expect("precpu_stats 应能算出 CPU%");
         assert!((percent - 100.0).abs() < 1e-6, "实际 {percent}");
+    }
+
+    #[test]
+    fn transport_errors_keep_detail_and_are_classified() {
+        // bollard 的传输层错误是 `#[error(transparent)]`/`{}`：真实原因只在 source 链里，
+        // 直接 `to_string()` 会丢掉「端口拒绝」「证书不匹配」这些可行动信息
+        let refused = map_ctor_error(BollardError::from(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "由于目标计算机积极拒绝，无法连接。 (os error 10061)",
+        )));
+        assert!(
+            refused.to_string().contains("os error 10061"),
+            "{refused}"
+        );
+        assert_eq!(refused.classify(), FailureClass::Network);
+
+        let tls = map_request_error(
+            "GET /version",
+            BollardError::from(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid peer certificate: NotValidForName",
+            )),
+        );
+        assert_eq!(tls.classify(), FailureClass::Tls);
+        assert!(tls.to_string().contains("NotValidForName"), "{tls}");
     }
 }
 

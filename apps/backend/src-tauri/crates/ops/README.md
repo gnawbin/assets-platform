@@ -182,16 +182,43 @@ cargo run -p ops --example ops_probe --features k8s
 | `OPS_COLLECT` | 全部 | `1` 等价于 `--collect` |
 | `RUST_LOG` | 全部 | 日志过滤，例如 `ops=debug` |
 
+## 排障：探测失败先看三件事
+
+`FailureClass` 从错误原文推导，而 kube / bollard 的顶层 `Display` 只有 `client error (Connect)`；
+真实原因（端口拒绝 / 证书校验 / DNS）在 `source()` 链里，由 `describe_error_chain()` 拼进
+`ConnectionHealth.error`，所以**先读 `error` 原文**，再按下面三步定位：
+
+| 步骤 | 命令 | 结论 |
+| ---- | ---- | ---- |
+| 1. 端口通不通 | `Test-NetConnection host -Port 6443`（Windows）/ `nc -vz host 6443` | TCP 不通 → `network`（安全组 / 防火墙 / 未监听） |
+| 2. HTTPS 是否可用（跳过校验） | `curl -k -i https://host:6443/version` | 200 + `gitVersion` → 端口与服务正常，问题在**证书**（下一步） |
+| 3. 正常校验 | `curl -i https://host:6443/version` | `SEC_E_UNTRUSTED_ROOT` / `UnknownIssuer` → CA 不对；`not valid for name` / `IP SANs` → **SAN 不含该地址** |
+
+### 回环端点（127.0.0.1 / localhost）
+
+- 回环端口只在**采集进程所在主机**（后端 / 桌面端）有效。kubeconfig 里出现
+  `server: https://127.0.0.1:6443` 通常是在节点或跳板机上生成的产物，搬到平台主机后必然失败。
+- 即使 `127.0.0.1` 通，多数集群的 apiserver 证书 SAN 只签了 `kubernetes.default.svc`、节点 IP 等，
+  **不含 127.0.0.1**；rustls 会因主机名不匹配直接中断握手
+  （`invalid peer certificate: NotValidForName`），且 rustls **没有**「忽略 SAN」的开关。
+- 解法（任选其一）：
+  1. kubeconfig 里补 `tls-server-name: kubernetes`（换成证书里真实存在的名字），`server` 保持
+     `https://127.0.0.1:6443`，CA 用集群自签的 `certificate-authority-data`；
+  2. 直连模式勾选「跳过证书校验」（`insecure_skip_tls_verify=true`，仅限自建 / 本地集群录入期）；
+  3. 把 `server` 换成证书 SAN 内、且平台主机可达的地址（如节点 IP）。
+- `FailureClass::hint_for()` 会为 `network` / `tls` 补上回环上下文，
+  `ConnectionHealth::warnings` 在探测**成功**时也会提示回环端点。
+
 ## 测试
 
 全部用例都可离线跑：Docker 侧用 `127.0.0.1:0` 起的假 daemon（HTTP/1.1，按路径后缀路由），
 K8s 侧校验合成的 kubeconfig 可被 `kube::config::Kubeconfig` 解析、错误分类与状态映射。
 
 ```bash
-cargo test -p ops                       # 39 个用例（model / error / 注册表基线）
-cargo test -p ops --features docker     # 61 个用例（+22：Docker 连接器、日志分帧、stats、cgroup 换算）
-cargo test -p ops --features k8s        # 53 个用例（+14：kubeconfig 合成、状态映射、Pod 日志参数、quantity 解析）
-cargo test -p ops --features docker,k8s # 75 个用例（feature 叠加）
+cargo test -p ops                       # 45 个用例（model / error / 注册表基线）
+cargo test -p ops --features docker     # 68 个用例（+23：Docker 连接器、日志分帧、stats、cgroup 换算、错误链）
+cargo test -p ops --features k8s        # 62 个用例（+17：kubeconfig 合成、状态映射、Pod 日志参数、quantity 解析、传输层错误归类）
+cargo test -p ops --features docker,k8s # 85 个用例（feature 叠加）
 ```
 
 > 数量随 feature 叠加增长而非简单相加：`model` / `error` / 注册表基线在每个 feature 组合下都会跑一遍。

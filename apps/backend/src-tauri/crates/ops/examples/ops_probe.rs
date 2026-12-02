@@ -125,7 +125,7 @@ fn print_health(health: &ConnectionHealth) {
             "failure    : {}（{}）→ {}",
             health.failure.code(),
             health.failure.label(),
-            health.failure.hint()
+            health.hint()
         );
     }
 }

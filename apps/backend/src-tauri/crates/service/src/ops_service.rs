@@ -18,7 +18,9 @@ use database;
 use database::models::OpsConnection;
 use ops::connector::docker::DockerConnector;
 use ops::connector::k8s::K8sConnector;
-use ops::connector::{AuthKind, ConnectionConfig, ConnectionTier, Connector};
+use ops::connector::{
+    AuthKind, ConnectionConfig, ConnectionTier, Connector, is_loopback_endpoint,
+};
 use ops::model::{Provider, ResourceSnapshot};
 use serde::{Deserialize, Serialize};
 use tracing::{error, info};
@@ -506,6 +508,13 @@ fn risk_hints_for(auth_type: &str, endpoint: &str) -> Vec<String> {
     if tier_of(endpoint) == "remote" {
         hints.push("端点为公网地址，请确认网络与安全策略".to_string());
     }
+    if is_loopback_endpoint(endpoint) {
+        hints.push(
+            "端点指向本机回环地址：只有采集进程所在主机（或已建立的隧道）能访问它，\
+             且服务端证书 SAN 需包含该地址"
+                .to_string(),
+        );
+    }
     hints
 }
 
@@ -913,7 +922,7 @@ pub(crate) async fn build_connector(config: ConnectionConfig) -> Result<Arc<dyn 
 /// 探测结果 → 视图
 fn health_to_view(health: ops::ConnectionHealth) -> OpsHealthView {
     let failure_class = health.failure.code().to_string();
-    let failure_hint = health.failure.hint().to_string();
+    let failure_hint = health.hint();
     let summary = health.summary();
     OpsHealthView {
         ok: health.ok,
