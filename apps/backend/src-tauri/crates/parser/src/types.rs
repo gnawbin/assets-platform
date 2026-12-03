@@ -1,13 +1,11 @@
 //! 解析结果契约
 //!
-//! 字段与 Python 侧车 `models/parse_result.py` 的 `ParseResult` 严格一致，
-//! 也与 `crates/service/src/doc_parser.rs` 现有的同名结构一致（该处将改为
-//! `pub use parser::ParseResult`），保证 `local` / `remote` 两种后端对上层
-//! 完全透明。
+//! 字段与历史 Python 侧车 `models/parse_result.py` 的 `ParseResult` 一致（侧车已移除，
+//! 形状冻结以免影响上游调用方）。`crates/service` 与 `crates/task-queue` 直接使用本结构。
 
 use serde::{Deserialize, Serialize};
 
-/// 解析结果（与 doc-parser 的 ParseResult 对齐）
+/// 解析结果（与已移除的 Python 侧车 `doc-parser` 的 ParseResult 对齐，形状冻结）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParseResult {
     /// 原文件名

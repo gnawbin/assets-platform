@@ -12,10 +12,9 @@
 //! 1. `init_tracing`（先于配置加载，保证配置文件相关的日志可见）
 //! 2. `.env.toml` → 环境变量
 //! 3. `init_otel`
-//! 4. doc-parser 侧车（受 `DOC_PARSER_ENABLED` / `DOC_PARSER_BACKEND` 控制）
-//! 5. 数据库 + 默认租户 schema（失败即退出：无头形态不带病服务）
-//! 6. LLM Router + 工作流运行时
-//! 7. HTTP API（阻塞，收到 Ctrl+C / SIGTERM 优雅退出）
+//! 4. 数据库 + 默认租户 schema（失败即退出：无头形态不带病服务）
+//! 5. LLM Router + 工作流运行时
+//! 6. HTTP API（阻塞，收到 Ctrl+C / SIGTERM 优雅退出）
 //!
 //! 环境变量：
 //! - `API_BIND` / `API_PORT`：监听地址与端口（默认 `0.0.0.0:3001`）
@@ -104,12 +103,7 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("OpenTelemetry 初始化失败: {}", e);
     }
 
-    // 4. doc-parser 侧车（Python FastAPI）。
-    //    独立部署（systemd / Docker）时用 DOC_PARSER_ENABLED=false 关闭，
-    //    由后端作为客户端调用外部服务；句柄需保活到进程结束。
-    let _doc_parser_child = service::doc_parser::start_doc_parser();
-
-    // 5. 数据库 + 默认租户 schema：无头形态下初始化失败等同于不可用，直接退出
+    // 4. 数据库 + 默认租户 schema：无头形态下初始化失败等同于不可用，直接退出
     if let Err(e) = bootstrap::init_database_and_schema().await {
         tracing::error!("数据库初始化失败，服务终止: {:?}", e);
         tracing::error!(
@@ -123,10 +117,10 @@ async fn main() -> anyhow::Result<()> {
         return Err(e);
     }
 
-    // 6. LLM Router + 工作流运行时管理器
+    // 5. LLM Router + 工作流运行时管理器
     let llm_router = bootstrap::init_llm_router().await;
 
-    // 7. HTTP API：阻塞运行，收到 Ctrl+C / SIGTERM 时优雅关闭
+    // 6. HTTP API：阻塞运行，收到 Ctrl+C / SIGTERM 时优雅关闭
     let pool = database::get_pool()?;
     bootstrap::serve_http(pool, llm_router).await
 }

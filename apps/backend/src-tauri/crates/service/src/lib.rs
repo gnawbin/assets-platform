@@ -5,7 +5,6 @@ pub mod container_exec_service;
 pub mod container_probe_service;
 pub mod conversation_service;
 pub mod department_service;
-pub mod doc_parser;
 pub mod knowledge_asset_service;
 pub mod knowledge_service;
 pub mod llm_factory;

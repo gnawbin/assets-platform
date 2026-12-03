@@ -34,9 +34,6 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("OpenTelemetry 初始化失败（不影响服务）: {}", e);
     }
 
-    // 文档解析子进程（与 server 一致：预览生成依赖它）
-    let _doc_parser = service::doc_parser::start_doc_parser();
-
     if let Err(e) = bootstrap::init_database_and_schema().await {
         tracing::error!("数据库初始化失败，网关终止: {:?}", e);
         return Err(e);

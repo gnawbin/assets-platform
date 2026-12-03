@@ -78,7 +78,7 @@ vector-pgvector = {path = "crates/vector-pgvector"}
 vector-redis = {path = "crates/vector-redis"}
 vfs = {path = "crates/vfs"}
 workflow = {path = "crates/workflow"}
-# 异步任务队列（apalis）：视频 / 音频 / 文档解析等耗时任务。
+# 异步任务队列（apalis）：大文档解析 / 批量向量化等耗时任务。
 # P0 只交付骨架与 docs/apalis异步任务队列开发文档.md，依赖在 P1 打开。
 task-queue = {path = "crates/task-queue"}
 

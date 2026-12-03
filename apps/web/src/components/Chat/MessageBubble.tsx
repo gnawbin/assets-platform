@@ -48,6 +48,10 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
     role, content, citedAssets, referenceText, metadata, attachments,
 }) => {
     const isUser = role === 'user';
+    // 后端异常时会返回空回答（例如推理模型只返回了思维链），
+    // 直接渲染空串就是一个完全空白的空气泡，必须给出可见提示。
+    const text = content ?? '';
+    const isBlank = text.trim() === '';
 
     return (
         <Group justify={isUser ? 'flex-end' : 'flex-start'} align="flex-start" mb="md">
@@ -63,7 +67,15 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
                         ))}
                     </Group>
                 )}
-                <Text size="sm" style={{ whiteSpace: 'pre-wrap' }}>{content}</Text>
+                {isBlank ? (
+                    <Text size="sm" c="dimmed" fs="italic">
+                        {isUser
+                            ? '（空消息）'
+                            : '（模型未返回内容，请重试或更换模型）'}
+                    </Text>
+                ) : (
+                    <Text size="sm" style={{ whiteSpace: 'pre-wrap' }}>{text}</Text>
+                )}
                 {citedAssets && citedAssets.length > 0 && (
                     <CitationPanel citedAssets={citedAssets} referenceText={referenceText} />
                 )}

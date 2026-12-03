@@ -115,7 +115,7 @@ pub struct ParseTask {
     /// 知识树节点（向量化分片的 `tree_node_id`）
     #[serde(default)]
     pub tree_node_id: Option<i64>,
-    /// 解析选项：语义沿用 doc-parser `/parse` 的 `options`（`skip_index` / `frame_interval` 等）
+    /// 解析选项：语义同 `crates/parser` 的 `parser::ParseOptions`（`skip_index` / `frame_interval` 等）
     #[serde(default)]
     pub options: serde_json::Value,
     /// 文件内容 `md5`（用于幂等键；缺省时退化为 `tenant` + `asset_id`）
@@ -171,7 +171,7 @@ impl ParseTask {
         self.doc_type.queue()
     }
 
-    /// 解析完成后是否**不**做向量化（沿用 doc-parser `skip_index` 的缺省语义：默认跳过）
+    /// 解析完成后是否**不**做向量化（沿用 `options.skip_index` 的缺省语义：默认跳过）
     #[must_use]
     pub fn skip_index(&self) -> bool {
         self.options
@@ -378,7 +378,7 @@ mod tests {
         let mut task = ParseTask::new("tenant_a", 7, "s3://bucket/a.pdf", "a.pdf");
         assert!(
             task.skip_index(),
-            "❌ 缺省应与 doc-parser 一致（跳过向量化）"
+            "❌ 缺省应跳过向量化（与解析选项的缺省语义一致）"
         );
 
         task.options = serde_json::json!({ "skip_index": false });

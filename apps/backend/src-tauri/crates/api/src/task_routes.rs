@@ -56,7 +56,7 @@ pub struct PushParseRequest {
     /// 知识树节点 id
     #[serde(rename = "treeNodeId", default)]
     pub tree_node_id: Option<i64>,
-    /// 解析选项（`skip_index` / `frame_interval` 等，语义同 doc-parser `/parse`）
+    /// 解析选项（`skip_index` / `frame_interval` 等，语义同历史 doc-parser `/parse`，形状冻结）
     #[serde(default)]
     pub options: serde_json::Value,
     /// 文件 md5（用于幂等键）

@@ -345,7 +345,7 @@ invoke 通道归零后，桌面可以不打包前端，窗口直接加载 `https
 | 行 | 现状 | T2 处置 |
 |---|---|---|
 | `:13-22` `load_env()` | 加载 `.env.toml`（PG/S3/JWT/…） | **保留**，但只认 `[desktop]` 段（预置服务器地址、窗口尺寸） |
-| `:31` `start_doc_parser()` | 拉起 Python sidecar | **删除**（服务端已有） |
+| `:31` `start_doc_parser()` | 拉起 Python sidecar | **已删除**（侧车整体移除，解析改为进程内 Rust `crates/parser`） |
 | `:34-36` tracing 初始化 | 本地日志 | 保留（排障必需） |
 | `:39` `plugin(tauri_plugin_opener)` | 打开外链 | 保留（唯一合理的原生能力） |
 | `:40-42` `manage(SkillRegistryState)` | 桌面私有 Skill 注册表 | **删除**（与 `crates/api/src/skill_routes.rs:15` 的 `SkillRouterState` 本就是两份实例，见 E-1） |

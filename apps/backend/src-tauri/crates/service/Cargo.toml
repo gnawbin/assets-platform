@@ -17,7 +17,7 @@ sandbox-openshell.workspace = true
 llm.workspace = true
 llm-anthropic.workspace = true
 llm-openai.workspace = true
-# 本地解析后端（DOC_PARSER_BACKEND=local），设计文档：docs/Rust原生多模态解析后端设计方案.md
+# 文档解析（进程内 Rust：pdf / office / 纯文本），实现见 crates/parser
 async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true

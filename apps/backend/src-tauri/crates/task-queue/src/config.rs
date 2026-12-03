@@ -3,7 +3,7 @@
 //! 全部来自环境变量，**默认值保证「未开启 = 行为与改造前一致」**：
 //! `TASK_QUEUE_MODE` 缺省为 `inline`，此时既不入队、也不启动 worker。
 //!
-//! 命名与容错策略沿用现有约定（参考 `service::doc_parser::parse_backend_value`）：
+//! 命名与容错策略沿用现有约定（参考 `crates/parser/src/options.rs` 的容错写法）：
 //! 全大写 + `_SECS` / `_CONCURRENCY` 后缀，非法值一律回落默认值而不是报错。
 
 /// 总开关取值

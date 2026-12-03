@@ -121,6 +121,14 @@ pub struct ResponseMessage {
     /// 字符串或内容片段数组（部分厂商的推理模型会返回数组）
     #[serde(default)]
     pub content: Option<serde_json::Value>,
+    /// 推理模型的思维链
+    ///
+    /// `deepseek-reasoner` / `qwen3-*-thinking` / `glm-4.5+` 等会把思考过程放在这里，
+    /// 正式回答仍放在 `content`；一旦思考耗尽 `max_tokens`，就会返回
+    /// `content: null` + 非空 `reasoning_content`，不解析就会退化成「空回答」。
+    /// 字段名不统一：部分厂商用 `reasoning`。
+    #[serde(default, alias = "reasoning")]
+    pub reasoning_content: Option<String>,
     #[serde(default)]
     pub tool_calls: Vec<ToolCallBody>,
 }
@@ -256,4 +264,3 @@ pub struct EmbeddingEntry {
     #[serde(default)]
     pub index: u32,
 }
-

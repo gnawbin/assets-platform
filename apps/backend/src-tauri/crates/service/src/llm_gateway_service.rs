@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use database::models::{
     LLMChatRequest, LLMChatResponse, LLMEmbeddingRequest, LLMEmbeddingResponse, LlmProvider,
 };
-use llm::{ChatStream, LlmError, LlmProvider as LlmProviderTrait};
+use llm::{ChatResponse, ChatStream, LlmError, LlmProvider as LlmProviderTrait, StopReason};
 use tracing::{error, info};
 
 pub use crate::llm_factory::{
@@ -380,6 +380,30 @@ impl LLMRouter {
     }
 }
 
+/// 空回答判定 → 可读错误（纯函数，便于单测）
+///
+/// 推理模型（`deepseek-reasoner` / `qwen3-*-thinking` / `glm-4.5+` 等）在思考过程
+/// 耗尽 `max_tokens` 后会返回 `content: null`：HTTP 是 200，正文却是空串。
+/// 若把这种响应当成成功，空回答会一路透传成前端空白气泡（`answer == ""`），
+/// 用户看到的就是「解析成功但没有任何回答」。因此这里判定为失败，
+/// 让 Router 继续尝试下一个候选、并在全部失败后由上层降级成可读文案。
+///
+/// 工具调用响应本来就没有正文，必须放行（`stop_reason == ToolUse`）。
+fn empty_completion_error(response: &ChatResponse) -> Option<LlmError> {
+    if !response.text().trim().is_empty() || response.stop_reason == StopReason::ToolUse {
+        return None;
+    }
+
+    let message = match &response.stop_reason {
+        StopReason::MaxTokens => {
+            "模型输出被 max_tokens 截断，未返回正文；请增大 CHAT_MAX_OUTPUT_TOKENS（默认 8192）或缩短附件正文"
+        }
+        StopReason::ContentFilter => "模型输出被安全策略拦截，未返回正文",
+        _ => "模型返回了空内容（未返回正文）",
+    };
+    Some(LlmError::decode(message))
+}
+
 impl LLMRouter {
     /// 依次尝试候选 Provider，任一成功即返回（任一失败继续下一家）
     async fn chat_candidates(
@@ -412,6 +436,20 @@ impl LLMRouter {
 
             match entry.provider.chat(chat_request).await {
                 Ok(response) => {
+                    // 空正文视为失败（推理模型耗尽 max_tokens 的典型表现），
+                    // 否则空回答会被当成成功，前端渲染成空白气泡
+                    if let Some(error) = empty_completion_error(&response) {
+                        error!(
+                            provider_id,
+                            model = %entry.model,
+                            stop_reason = response.stop_reason.as_str(),
+                            "Provider 返回空正文: {}",
+                            error
+                        );
+                        self.record(provider_id, &Err(error.clone()));
+                        last_error = Some(error);
+                        continue;
+                    }
                     self.record(provider_id, &Ok(()));
                     return Ok(to_db_response(provider_id, 0, response));
                 }
@@ -490,7 +528,7 @@ impl LLMRouter {
                 return Err(format!(
                     "所选厂商 {} 未配置视觉模型，请在 LLM 厂商配置中添加 vision 类型模型",
                     provider_id
-                ))
+                ));
             }
             None => vision_ids,
         };
@@ -662,7 +700,9 @@ mod tests {
             entry(3, "vision", 50),
         ]);
 
-        let picked = balancer.select("chat", Some(2)).expect("应选中指定 Provider");
+        let picked = balancer
+            .select("chat", Some(2))
+            .expect("应选中指定 Provider");
         assert_eq!(picked.provider_id, 2);
 
         // 指定了未注册该模型类型的 Provider → 明确报错
@@ -715,9 +755,7 @@ mod tests {
     #[test]
     fn error_string_carries_kind_prefix() {
         assert!(error_string(&LlmError::auth("bad key")).starts_with("auth: "));
-        assert!(
-            error_string(&LlmError::rate_limited("slow", None)).starts_with("rate_limited: ")
-        );
+        assert!(error_string(&LlmError::rate_limited("slow", None)).starts_with("rate_limited: "));
         assert!(error_string(&LlmError::Cancelled).starts_with("cancelled: "));
     }
 
@@ -758,9 +796,43 @@ mod tests {
         let error = router.chat(request).await.expect_err("应返回错误");
         assert!(error.starts_with("config: "), "{error}");
     }
+
+    fn completion(text: &str, stop_reason: StopReason) -> ChatResponse {
+        let content = if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![llm::ContentPart::Text {
+                text: text.to_string(),
+            }]
+        };
+        ChatResponse {
+            id: "c1".to_string(),
+            model: "m".to_string(),
+            content,
+            stop_reason,
+            usage: Usage::default(),
+        }
+    }
+
+    #[test]
+    fn empty_completion_is_treated_as_failure() {
+        // 推理模型耗尽 max_tokens：正文为空，必须判失败（否则前端是空白气泡）
+        let error = empty_completion_error(&completion("", StopReason::MaxTokens))
+            .expect("空正文应判为失败");
+        assert!(error.to_string().contains("max_tokens"), "{error}");
+
+        let killed = empty_completion_error(&completion("", StopReason::ContentFilter))
+            .expect("被拦截也是空正文");
+        assert!(killed.to_string().contains("安全策略"), "{killed}");
+
+        // 纯空白（只有换行）同样视为空
+        assert!(empty_completion_error(&completion("  \n ", StopReason::EndTurn)).is_some());
+    }
+
+    #[test]
+    fn non_empty_completion_and_tool_use_pass_through() {
+        assert!(empty_completion_error(&completion("答案", StopReason::EndTurn)).is_none());
+        // 工具调用响应本来就没有正文，不能误判为空回答
+        assert!(empty_completion_error(&completion("", StopReason::ToolUse)).is_none());
+    }
 }
-
-
-
-
-
