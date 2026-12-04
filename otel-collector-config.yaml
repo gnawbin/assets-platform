@@ -9,11 +9,17 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
         cors:
+          # 允许跨域的前端来源：浏览器的 OTLP/HTTP 上报走 fetch，
+          # 来源不在这个列表里会被 CORS 直接拦掉（collector 日志看不到任何请求）。
+          # 前四条覆盖开发常见入口；OTEL_CORS_EXTRA_ORIGINS 由 docker-compose.yml 注入，
+          # 用于追加**一个**正式域名（collector 的 confmap 不会把逗号串拆成多个 origin，
+          # 多域名场景请直接在下面补条目）。
           allowed_origins:
             - http://localhost:1480
             - http://localhost:3000
             - tauri://localhost
             - https://tauri.localhost
+            - ${env:OTEL_CORS_EXTRA_ORIGINS}
 
 processors:
   batch:

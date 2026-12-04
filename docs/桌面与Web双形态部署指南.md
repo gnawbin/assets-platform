@@ -300,7 +300,43 @@ API_PORT=3001 \
 | `S3_ENDPOINT/S3_REGION/S3_ACCESS_KEY/S3_SECRET_KEY/S3_BUCKET/S3_PUBLIC_URL` | 无 | **缺少时 HTTP 服务启动即失败**（`S3Config::from_env` 报错） |
 | `DOC_PARSER_ENABLED` | `true` | 是否拉起 Python 侧车；独立部署 doc-parser 时设为 `false` |
 | `DOC_PARSER_BACKEND` | `remote` | `local` = 进程内 Rust 解析；`remote` = Python 侧车 |
-| `OTEL_ENABLED` 等 | `true` / `localhost:4317` | OpenTelemetry 导出（`docker-compose.yml` 提供 collector） |
+| `OTEL_ENABLED` 等 | `true` / `localhost:4317` | 后端 OpenTelemetry 导出（`docker-compose.yml` 提供 collector）；前端变量见 §3.3.1 |
+
+#### 3.3.1 前端（`apps/web`）OpenTelemetry
+
+前端产物是 `next build` 的**静态导出**（`apps/web/dist`），`NEXT_PUBLIC_*` 会在构建时
+**内联进 JS 文件**——改值必须重新构建，同一份产物也无法按环境切换端点。
+因此前端 OTel 有两层配置，优先级：**运行期注入 > 构建期 env > 默认**。
+
+| 变量 | 缺省 | 说明 |
+| --- | --- | --- |
+| `NEXT_PUBLIC_OTEL_ENABLED` | 开发 `true` / 生产 `false` | 是否上报。多环境复用同一份产物时请改用下面的运行期注入 |
+| `NEXT_PUBLIC_OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` | OTLP/HTTP 端点，**不带** `/v1/traces` 后缀（末尾 `/` 会自动去掉） |
+| `NEXT_PUBLIC_OTEL_SERVICE_NAME` | `assets-platform-web` | 写入 `service.name`，与后端 `assets-platform` 区分 |
+| `NEXT_PUBLIC_OTEL_DEBUG` | `false` | 打印 OTel SDK 诊断日志（DEBUG 级），排查导出失败时临时开启 |
+| `NEXT_PUBLIC_APP_VERSION` | `unknown` | 写入 `service.version` |
+
+示例文件：`apps/web/.env.example`（复制为 `.env.local`）、`apps/web/.env.development`
+（`next dev` 自动加载，显式打开开关）。生产构建默认关闭，避免没部署 collector 时每页刷失败请求；
+本地没有起 collector 时把 `apps/web/.env.development` 里的 `NEXT_PUBLIC_OTEL_ENABLED` 改成 `false` 即可。
+
+**运行期注入（推荐生产）**：在 `index.html` 的 `<head>` 里内联一段脚本，静态产物即可跨环境复用：
+
+```html
+<script>
+  window.__OTEL_CONFIG__ = {
+    enabled: true,
+    endpoint: 'https://otel.example.com:4318',
+    serviceName: 'assets-platform-web'
+  };
+</script>
+```
+
+- 也支持注入 JSON 字符串（nginx `sub_filter` / envsubst 模板场景），`utils/telemetry.ts` 会 `JSON.parse`
+- 只写 `endpoint` 不写 `enabled` 时，开关仍按 env / 默认策略决定
+- ⚠️ collector 的 CORS 白名单必须包含页面来源（`otel-collector-config.yaml` 的
+  `cors.allowed_origins`；`docker-compose.yml` 里用 `OTEL_CORS_EXTRA_ORIGINS` 追加一个域名）。
+  漏配时浏览器会拦掉上报，且 **collector 日志里看不到任何请求**——表现为「前端提示已初始化但没有 trace」
 
 ### 3.4 运行期外部依赖
 
@@ -334,6 +370,21 @@ curl -s http://127.0.0.1:3001/api/users/me -H "Authorization: Bearer <token>"
 
 ```bash
 pnpm dev:backend     # 窗口正常打开、登录、资产列表、上传、切租户
+```
+
+前端 OTel 上报（改过 `utils/telemetry.ts` 或 collector 配置后跑）：
+
+```bash
+# 1) 起 collector（无 Docker 时跳过，前端会静默失败：诊断日志为 ERROR 级）
+docker compose up -d otel-collector
+# 2) 起前端（apps/web/.env.development 已把 NEXT_PUBLIC_OTEL_ENABLED 设为 true）
+pnpm dev:web
+# 3) 浏览器打开 http://localhost:1480，Console 应出现：
+#    [OTel] 初始化 OpenTelemetry，端点: http://localhost:4318
+#    [OTel] OpenTelemetry 初始化完成
+# 4) Network 里 /v1/traces、/v1/logs 回 200；collector 日志出现 resourceSpans
+docker compose logs -f otel-collector
+# 5) 反例：把 NEXT_PUBLIC_OTEL_ENABLED=false 后重启，Console 只打印「已禁用」且无上报请求
 ```
 
 ---
