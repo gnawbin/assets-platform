@@ -29,6 +29,8 @@ pub mod session_service;
 pub mod ssh_service;
 // SSH 主机监控：内存 / 磁盘 / 系统 / 进程采集 + 历史趋势（只读）
 pub mod ssh_monitor_service;
+// SFTP 文件传输：浏览 / 上传 / 下载 / 新建 / 重命名 / 删除 + 操作审计
+pub mod sftp_service;
 pub mod tenant_service;
 pub mod user_service;
 

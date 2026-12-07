@@ -3653,6 +3653,51 @@ INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, or
 SELECT 184, '强制结束进程', 64, NULL, NULL, NULL, 4, true, 'ssh:process:kill', 3, true, 'kill_ssh_process', 'POST', '/api/ops/ssh/targets/{id}/processes/{pid}/kill', 1, NOW(), NULL, NULL, 0
 WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 184);
 
+-- ==============================
+-- 11.4 运维终端：SFTP 文件传输（浏览 / 上传 / 下载 / 管理 + 操作审计）
+-- 菜单 65 承载 `ssh:sftp:list`（与菜单 62 的 list 口径一致），
+-- 5 个权限点 ssh:sftp:{list,write,delete,upload,download} 由菜单 + 按钮 185-192 承载，
+-- 且与 authz::ROUTE_PERMS / httpAdapter 的 COMMAND_ROUTE_MAP 逐字一致。
+-- 注意：下载流 GET .../files/download 不建按钮行（票据鉴权、公开路由），
+--       其权限由 191 号 `create_sftp_download_ticket` 承载。
+-- 必须位于「12. 默认角色菜单关联」之前，否则 role_id=1 不会自动获得菜单 65。
+-- ==============================
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 65, 'SFTP 文件', 7, '/ops/sftp', '/ops/sftp/page', 'IconFolder', 6, true, 'ssh:sftp:list', 2, false, 'get_sftp_files', 'GET', '/api/ops/ssh/targets/{id}/files', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 65);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 185, '浏览目录', 65, NULL, NULL, NULL, 1, true, 'ssh:sftp:list', 3, true, 'get_sftp_files', 'GET', '/api/ops/ssh/targets/{id}/files', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 185);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 186, '文件属性', 65, NULL, NULL, NULL, 2, true, 'ssh:sftp:list', 3, true, 'get_sftp_file_stat', 'GET', '/api/ops/ssh/targets/{id}/files/stat', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 186);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 187, '新建目录', 65, NULL, NULL, NULL, 3, true, 'ssh:sftp:write', 3, true, 'create_sftp_dir', 'POST', '/api/ops/ssh/targets/{id}/files/dirs', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 187);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 188, '重命名', 65, NULL, NULL, NULL, 4, true, 'ssh:sftp:write', 3, true, 'rename_sftp_file', 'POST', '/api/ops/ssh/targets/{id}/files/rename', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 188);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 189, '删除文件', 65, NULL, NULL, NULL, 5, true, 'ssh:sftp:delete', 3, true, 'delete_sftp_files', 'POST', '/api/ops/ssh/targets/{id}/files/delete', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 189);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 190, '上传文件', 65, NULL, NULL, NULL, 6, true, 'ssh:sftp:upload', 3, true, 'upload_sftp_file', 'POST', '/api/ops/ssh/targets/{id}/files/upload', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 190);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 191, '下载文件', 65, NULL, NULL, NULL, 7, true, 'ssh:sftp:download', 3, true, 'create_sftp_download_ticket', 'POST', '/api/ops/ssh/targets/{id}/files/download-ticket', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 191);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 192, '文件操作记录', 65, NULL, NULL, NULL, 8, true, 'ssh:sftp:list', 3, true, 'get_sftp_file_ops', 'GET', '/api/ops/ssh/file-ops', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 192);
+
 
 -- ==============================
 -- 12. 默认角色菜单关联（super_admin 角色 → 所有菜单）

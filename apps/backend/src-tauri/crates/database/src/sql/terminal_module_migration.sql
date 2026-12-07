@@ -135,3 +135,35 @@ ALTER TABLE {schema}.ops_ssh_monitor_sample ADD COLUMN IF NOT EXISTS net_listen_
 ALTER TABLE {schema}.ops_ssh_monitor_sample ADD COLUMN IF NOT EXISTS net_json TEXT;
 -- 1 = 允许对该主机远程 kill 进程（默认 0，配合环境开关 SSH_PROCESS_KILL_ENABLED 与权限点 ssh:process:kill）
 ALTER TABLE {schema}.ops_ssh_target ADD COLUMN IF NOT EXISTS allow_process_kill SMALLINT NOT NULL DEFAULT 0;
+
+-- =====================
+-- 5. ops_ssh_file_op SFTP 文件操作审计
+--    与 ops_ssh_session 分开：会话是长连接，文件操作是一请求一连接（方案 §2 D1）
+-- =====================
+CREATE TABLE IF NOT EXISTS {schema}.ops_ssh_file_op (
+    id          BIGINT PRIMARY KEY,
+    target_id   BIGINT      NOT NULL,           -- 软引用 ops_ssh_target.id（不建外键）
+    user_id     BIGINT      NOT NULL,
+    op          VARCHAR(16) NOT NULL,           -- mkdir / rename / delete / upload / download
+    path        TEXT        NOT NULL,
+    new_path    TEXT,                           -- rename 的目标路径
+    bytes       BIGINT      NOT NULL DEFAULT 0, -- 实际传输字节数
+    state       VARCHAR(16) NOT NULL,           -- running / success / failed / aborted
+    error       TEXT,
+    client_ip   VARCHAR(64),
+    started_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ended_at    TIMESTAMPTZ
+);
+
+COMMENT ON TABLE {schema}.ops_ssh_file_op IS 'SFTP 文件操作审计（谁 / 何时 / 哪台机 / 什么操作 / 哪个路径 / 字节数 / 结果）';
+COMMENT ON COLUMN {schema}.ops_ssh_file_op.target_id IS '软引用 ops_ssh_target.id（不建外键，避免软删阻塞）';
+COMMENT ON COLUMN {schema}.ops_ssh_file_op.op IS '操作类型：mkdir / rename / delete / upload / download';
+COMMENT ON COLUMN {schema}.ops_ssh_file_op.state IS '操作状态：running / success / failed / aborted（客户端中途断开）';
+COMMENT ON COLUMN {schema}.ops_ssh_file_op.error IS '失败原因（不含凭证 / 不含文件内容）';
+
+CREATE INDEX IF NOT EXISTS idx_ops_ssh_file_op_target
+    ON {schema}.ops_ssh_file_op(target_id, started_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_ops_ssh_file_op_user
+    ON {schema}.ops_ssh_file_op(user_id, started_at DESC);
+

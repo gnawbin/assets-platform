@@ -207,6 +207,16 @@ use utoipa::{Modify, OpenApi};
         api::ssh_routes::get_monitor_history,
         api::ssh_routes::collect_monitor_now,
         api::ssh_routes::kill_process,
+        // 运维终端 SFTP（文件浏览 / 上传 / 下载 / 管理 + 审计）
+        api::sftp_routes::list_files,
+        api::sftp_routes::stat_file,
+        api::sftp_routes::create_dir,
+        api::sftp_routes::rename_file,
+        api::sftp_routes::delete_files,
+        api::sftp_routes::upload_file,
+        api::sftp_routes::create_download_ticket,
+        api::sftp_routes::download_file,
+        api::sftp_routes::list_file_ops,
         // 大文件上传
         api::upload_routes::init_upload,
         api::upload_routes::start_upload,

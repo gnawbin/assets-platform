@@ -1418,6 +1418,30 @@ pub struct OpsSshSession {
     pub error: Option<String>, //失败原因（不含凭证）
 }
 
+/// SFTP 文件操作审计实体
+/// 对应表：{schema}.ops_ssh_file_op
+///
+/// 与 `ops_ssh_session` 分开：终端会话是长连接（opening → active → closed），
+/// 文件操作是一请求一连接（running → success / failed / aborted）。
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct OpsSshFileOp {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub target_id: i64, //软引用 ops_ssh_target.id
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub user_id: i64,
+    pub op: String,            //mkdir / rename / delete / upload / download
+    pub path: String,          //操作路径（规范化后的绝对路径）
+    pub new_path: Option<String>, //rename 的目标路径
+    pub bytes: i64,            //实际传输字节数
+    pub state: String,         //running / success / failed / aborted
+    pub error: Option<String>, //失败原因（不含凭证 / 不含文件内容）
+    pub client_ip: Option<String>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
 /// SSH 主机监控历史采样实体
 /// 对应表：{schema}.ops_ssh_monitor_sample
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]

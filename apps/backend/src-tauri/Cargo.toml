@@ -212,6 +212,10 @@ russh = {version = "0.65.4", default-features = false, features = [
   "flate2",
   "rsa",
 ]}
+# SFTP 客户端（文件浏览 / 上传 / 下载）：只吃 `AsyncRead + AsyncWrite` 的字节流，
+# 不绑定 russh 版本（russh 只是它的 dev-dependency），因此与上面的 russh 可共存。
+# 默认特性为空，无需额外 feature 开关；由 remote-shell 的 `sftp` feature 按需引入。
+russh-sftp = "4.0.0"
 
 # ---- 日志 / 追踪 ----
 opentelemetry = {version = "0.33.1", features = ["trace", "metrics", "logs"]}

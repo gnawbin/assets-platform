@@ -142,6 +142,21 @@ export const COMMAND_ROUTE_MAP: Record<string, RouteMapping> = {
         path: '/api/ops/ssh/targets/{id}/processes/{pid}/kill',
     },
 
+    // ======================== 运维终端（SFTP 文件） ========================
+    // 注意：下载流（GET .../files/download）走一次性票据，由 sftpService.downloadFile 直接拼 URL；
+    //       上传走 XHR（sftpService.uploadFile 需要进度回调），本表仅作契约登记。
+    get_sftp_files: { method: 'GET', path: '/api/ops/ssh/targets/{id}/files' },
+    get_sftp_file_stat: { method: 'GET', path: '/api/ops/ssh/targets/{id}/files/stat' },
+    create_sftp_dir: { method: 'POST', path: '/api/ops/ssh/targets/{id}/files/dirs' },
+    rename_sftp_file: { method: 'POST', path: '/api/ops/ssh/targets/{id}/files/rename' },
+    delete_sftp_files: { method: 'POST', path: '/api/ops/ssh/targets/{id}/files/delete' },
+    upload_sftp_file: { method: 'POST', path: '/api/ops/ssh/targets/{id}/files/upload' },
+    create_sftp_download_ticket: {
+        method: 'POST',
+        path: '/api/ops/ssh/targets/{id}/files/download-ticket',
+    },
+    get_sftp_file_ops: { method: 'GET', path: '/api/ops/ssh/file-ops' },
+
     // ======================== 部门 ========================
     get_departments: { method: 'GET', path: '/api/departments' },
     insert_department: { method: 'POST', path: '/api/departments' },

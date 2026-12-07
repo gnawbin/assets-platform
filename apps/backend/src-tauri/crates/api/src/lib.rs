@@ -38,6 +38,9 @@ pub mod skill_routes;
 // 运维终端（SSH）：REST + WebSocket，票据单独一个模块
 pub mod ssh_routes;
 pub mod ssh_ticket;
+// 运维终端 SFTP：文件浏览 / 上传 / 下载（下载走一次性票据，单独装配）
+pub mod sftp_routes;
+pub mod sftp_ticket;
 pub mod tenant_routes;
 pub mod upload_routes;
 pub mod user_routes;
@@ -46,6 +49,7 @@ pub mod workflow_routes;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use axum::extract::DefaultBodyLimit;
 use axum::http::Method;
 use axum::middleware;
 use axum::routing::{delete, get, post, put};
@@ -393,6 +397,14 @@ pub async fn build_router(
         )
         .with_state(container_state);
 
+    // 运维终端 SFTP 下载流：浏览器原生下载带不了 Authorization 头，
+    // 因此**不叠** auth / authz 中间件，改由一次性票据（`sftp_ticket`）鉴权。
+    // 票据里带 schema，handler 用 `database::with_schema` 显式还原租户上下文。
+    let sftp_download_router = Router::new().route(
+        "/api/ops/ssh/targets/{id}/files/download",
+        get(sftp_routes::download_file),
+    );
+
     // 合并所有路由（外部注入的路由在顶层合并，不经过 auth_middleware —— 仅用于 Swagger / OpenAPI 文档）
     let has_extra_routes = extra_routes.is_some();
     let mut app = create_router(pool)
@@ -403,7 +415,8 @@ pub async fn build_router(
         .merge(ssh_open_router)
         .merge(ssh_ws_router)
         .merge(container_open_router)
-        .merge(container_ws_router);
+        .merge(container_ws_router)
+        .merge(sftp_download_router);
 
     if let Some(extra) = extra_routes {
         app = app.merge(extra);
@@ -833,6 +846,38 @@ fn create_router(pool: sqlx::PgPool) -> Router {
         .route(
             "/api/ops/ssh/sessions/{sessionId}",
             delete(ssh_routes::close_session),
+        )
+        // 运维终端 SFTP：文件浏览 / 属性 / 新建 / 重命名 / 删除 / 上传 / 换下载票据 / 审计
+        // 注：下载流（GET .../files/download）不套 auth，在 build_router 里单独装配
+        .route(
+            "/api/ops/ssh/targets/{id}/files",
+            get(sftp_routes::list_files),
+        )
+        .route(
+            "/api/ops/ssh/targets/{id}/files/stat",
+            get(sftp_routes::stat_file),
+        )
+        .route(
+            "/api/ops/ssh/targets/{id}/files/dirs",
+            post(sftp_routes::create_dir),
+        )
+        .route(
+            "/api/ops/ssh/targets/{id}/files/rename",
+            post(sftp_routes::rename_file),
+        )
+        .route(
+            "/api/ops/ssh/targets/{id}/files/delete",
+            post(sftp_routes::delete_files),
+        )
+        .route(
+            "/api/ops/ssh/targets/{id}/files/download-ticket",
+            post(sftp_routes::create_download_ticket),
+        )
+        .route("/api/ops/ssh/file-ops", get(sftp_routes::list_file_ops))
+        // 上传：原始字节流，必须关掉默认 body 上限（由 SSH_SFTP_MAX_UPLOAD_BYTES 兜住）
+        .route(
+            "/api/ops/ssh/targets/{id}/files/upload",
+            post(sftp_routes::upload_file).layer(DefaultBodyLimit::disable()),
         )
         // API Key 管理（Phase 1：只允许 JWT 管理员，API Key 自身禁止管理 API Key）
         .route(
