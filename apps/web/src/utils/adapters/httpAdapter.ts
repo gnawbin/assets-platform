@@ -137,6 +137,10 @@ export const COMMAND_ROUTE_MAP: Record<string, RouteMapping> = {
         method: 'POST',
         path: '/api/ops/ssh/targets/{id}/monitor/collect',
     },
+    kill_ssh_process: {
+        method: 'POST',
+        path: '/api/ops/ssh/targets/{id}/processes/{pid}/kill',
+    },
 
     // ======================== 部门 ========================
     get_departments: { method: 'GET', path: '/api/departments' },

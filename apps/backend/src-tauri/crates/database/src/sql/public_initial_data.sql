@@ -3649,6 +3649,10 @@ INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, or
 SELECT 183, '立即采集', 64, NULL, NULL, NULL, 3, true, 'ssh:monitor:collect', 3, true, 'collect_ssh_monitor_now', 'POST', '/api/ops/ssh/targets/{id}/monitor/collect', 1, NOW(), NULL, NULL, 0
 WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 183);
 
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 184, '强制结束进程', 64, NULL, NULL, NULL, 4, true, 'ssh:process:kill', 3, true, 'kill_ssh_process', 'POST', '/api/ops/ssh/targets/{id}/processes/{pid}/kill', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 184);
+
 
 -- ==============================
 -- 12. 默认角色菜单关联（super_admin 角色 → 所有菜单）

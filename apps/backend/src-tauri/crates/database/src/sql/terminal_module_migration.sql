@@ -124,3 +124,14 @@ COMMENT ON COLUMN {schema}.ops_ssh_monitor_sample.top_processes IS 'Top 进程�
 
 CREATE INDEX IF NOT EXISTS idx_ops_ssh_monitor_sample_target
     ON {schema}.ops_ssh_monitor_sample(target_id, collected_at DESC);
+
+-- =====================
+-- 4. 网络监控列 + 主机 kill 放行开关（幂等 ALTER，存量库安全）
+-- =====================
+ALTER TABLE {schema}.ops_ssh_monitor_sample ADD COLUMN IF NOT EXISTS net_rx_bytes BIGINT;
+ALTER TABLE {schema}.ops_ssh_monitor_sample ADD COLUMN IF NOT EXISTS net_tx_bytes BIGINT;
+ALTER TABLE {schema}.ops_ssh_monitor_sample ADD COLUMN IF NOT EXISTS net_conn_count INTEGER;
+ALTER TABLE {schema}.ops_ssh_monitor_sample ADD COLUMN IF NOT EXISTS net_listen_count INTEGER;
+ALTER TABLE {schema}.ops_ssh_monitor_sample ADD COLUMN IF NOT EXISTS net_json TEXT;
+-- 1 = 允许对该主机远程 kill 进程（默认 0，配合环境开关 SSH_PROCESS_KILL_ENABLED 与权限点 ssh:process:kill）
+ALTER TABLE {schema}.ops_ssh_target ADD COLUMN IF NOT EXISTS allow_process_kill SMALLINT NOT NULL DEFAULT 0;

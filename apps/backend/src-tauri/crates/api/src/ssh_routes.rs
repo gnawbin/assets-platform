@@ -23,7 +23,7 @@ use tracing::{debug, warn};
 
 use remote_shell::SshEvent;
 use service::ssh_monitor_service::{
-    self, SshMonitorError, SshMonitorOverview, SshMonitorSamplePoint,
+    self, SshKillResult, SshMonitorError, SshMonitorOverview, SshMonitorSamplePoint,
 };
 use service::ssh_service::{
     self, SshProbeInput, SshProbeView, SshSessionTicket, SshSessionView, SshTargetInput,
@@ -107,6 +107,17 @@ pub struct SshMonitorHistoryQuery {
     /// 最大点数（缺省 500，最大 5000）
     #[serde(default)]
     pub limit: Option<i64>,
+}
+
+/// 远程 kill 进程请求体
+#[derive(Debug, Clone, Default, Deserialize, utoipa::ToSchema)]
+pub struct KillProcessRequest {
+    /// 信号：TERM（默认）/ KILL
+    #[serde(default)]
+    pub signal: Option<String>,
+    /// KILL 需 true 二次确认
+    #[serde(default)]
+    pub confirm: Option<bool>,
 }
 
 // ======================== 主机 CRUD ========================
@@ -432,6 +443,42 @@ pub async fn collect_monitor_now(
     ssh_monitor_service::collect_and_store(id)
         .await
         .map(|view| Json(ApiResponse::success(view)))
+        .map_err(map_monitor_error)
+}
+
+// ======================== 远程 kill 进程（写操作，默认关闭） ========================
+
+/// 结束主机上的指定进程（高危；需 ssh:process:kill + 环境开关）
+#[utoipa::path(
+    post,
+    path = "/api/ops/ssh/targets/{id}/processes/{pid}/kill",
+    tag = "运维终端",
+    security(("bearer_auth" = [])),
+    params(
+        ("id" = String, Path, description = "主机 ID"),
+        ("pid" = String, Path, description = "进程 PID"),
+    ),
+    request_body = KillProcessRequest,
+    responses(
+        (status = 200, description = "kill 结果", body = ApiResponse<service::ssh_monitor_service::SshKillResult>),
+        (status = 400, description = "未启用 / 受保护 / pid 非法 / 连接失败", body = ApiError),
+        (status = 404, description = "主机不存在", body = ApiError),
+        (status = 504, description = "执行超时", body = ApiError),
+    )
+)]
+pub async fn kill_process(
+    Path((id, pid)): Path<(String, String)>,
+    Json(request): Json<KillProcessRequest>,
+) -> Result<Json<ApiResponse<SshKillResult>>, ApiError> {
+    let target_id = parse_id(&id)?;
+    let pid = pid
+        .parse::<u32>()
+        .map_err(|_| ApiError::bad_request(format!("无效的 pid：{pid}")))?;
+    let signal = request.signal.unwrap_or_else(|| "TERM".to_string());
+    let confirm = request.confirm.unwrap_or(false);
+    ssh_monitor_service::kill_process(target_id, pid, &signal, confirm)
+        .await
+        .map(|result| Json(ApiResponse::success(result)))
         .map_err(map_monitor_error)
 }
 

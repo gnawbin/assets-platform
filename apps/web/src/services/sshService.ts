@@ -213,6 +213,45 @@ export interface SshProcessRow {
     command: string;
 }
 
+/** 网卡地址信息 */
+export interface SshNetInterface {
+    name: string;
+    up: boolean;
+    ip: string;
+    mac: string | null;
+    mtu: number | null;
+}
+
+/** 网卡流量（累计） */
+export interface SshNetTraffic {
+    name: string;
+    rx_bytes: number;
+    tx_bytes: number;
+    rx_pkts: number;
+    tx_pkts: number;
+    rx_errs: number;
+    tx_errs: number;
+}
+
+/** 连接 / 监听 */
+export interface SshNetConn {
+    proto: string;
+    local: string;
+    remote: string | null;
+    state: string;
+    pid: number | null;
+    process: string | null;
+}
+
+/** 网络汇总 */
+export interface SshNetInfo {
+    interfaces: SshNetInterface[];
+    traffic: SshNetTraffic[];
+    conns: SshNetConn[];
+    listen_count: number;
+    tcp_retrans: number | null;
+}
+
 /** 实时监控快照 */
 export interface SshMonitorOverview {
     target_id: string;
@@ -223,6 +262,7 @@ export interface SshMonitorOverview {
     disks: SshDiskMount[];
     processes: SshProcessRow[];
     process_count: number | null;
+    network: SshNetInfo;
     warnings: string[];
 }
 
@@ -235,6 +275,8 @@ export interface SshMonitorSamplePoint {
     disk_used_percent: number | null;
     disk_used_bytes: number | null;
     load1: number | null;
+    net_rx_bytes: number | null;
+    net_tx_bytes: number | null;
 }
 
 /** 实时监控快照（同时按最小间隔节流落库，供趋势） */
@@ -254,4 +296,26 @@ export function getSshMonitorHistory(
 /** 立即采集一次并落库 */
 export function collectSshMonitorNow(id: string): Promise<SshMonitorOverview> {
     return api.post<SshMonitorOverview>('collect_ssh_monitor_now', { id });
+}
+
+/** kill 结果 */
+export interface SshKillResult {
+    pid: number;
+    signal: string;
+    ok: boolean;
+    exit_status: number | null;
+    output: string;
+}
+
+/**
+ * 远程结束主机上的指定进程（高危，需后端 SSH_PROCESS_KILL_ENABLED=true + 权限 ssh:process:kill）
+ * `signal=KILL` 需 `confirm=true` 且后端允许强杀
+ */
+export function killSshProcess(
+    id: string,
+    pid: number,
+    signal: 'TERM' | 'KILL' = 'TERM',
+    confirm = false,
+): Promise<SshKillResult> {
+    return api.post<SshKillResult>('kill_ssh_process', { id, pid, signal, confirm });
 }

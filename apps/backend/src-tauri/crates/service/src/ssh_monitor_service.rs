@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use remote_shell::SshError;
 use serde::{Deserialize, Serialize};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::ssh_service;
 
@@ -45,6 +45,10 @@ echo '@@@LOAD@@@'; cat /proc/loadavg 2>/dev/null; \
 echo '@@@MEM@@@'; (cat /proc/meminfo 2>/dev/null || free -k 2>/dev/null); \
 echo '@@@DISK@@@'; df -kP 2>/dev/null; \
 echo '@@@PROC@@@'; ps -eo pid,ppid,user:16,pcpu,pmem,rss,stat,comm --sort=-pcpu 2>/dev/null | head -n 31; \
+echo '@@@NETADDR@@@'; (ip -o addr 2>/dev/null || ifconfig 2>/dev/null); \
+echo '@@@NETDEV@@@'; cat /proc/net/dev 2>/dev/null; \
+echo '@@@NETCONN@@@'; (ss -tunap 2>/dev/null || netstat -tunap 2>/dev/null) | head -n 41; \
+echo '@@@NETSNMP@@@'; cat /proc/net/snmp 2>/dev/null; \
 echo '@@@END@@@'";
 
 /// 运行时配置（首次读取后缓存；改环境变量需重启）
@@ -220,6 +224,72 @@ pub struct SshProcessRow {
     pub command: String,
 }
 
+/// 网卡地址信息
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct SshNetInterface {
+    /// 网卡名
+    pub name: String,
+    /// 是否 UP
+    pub up: bool,
+    /// IP 地址（多个以空格分隔）
+    pub ip: String,
+    /// MAC 地址
+    pub mac: Option<String>,
+    /// MTU
+    pub mtu: Option<u32>,
+}
+
+/// 网卡流量（累计字节 / 包）
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct SshNetTraffic {
+    /// 网卡名
+    pub name: String,
+    /// 累计接收字节
+    pub rx_bytes: u64,
+    /// 累计发送字节
+    pub tx_bytes: u64,
+    /// 累计接收包
+    pub rx_pkts: u64,
+    /// 累计发送包
+    pub tx_pkts: u64,
+    /// 接收错误
+    pub rx_errs: u64,
+    /// 发送错误
+    pub tx_errs: u64,
+}
+
+/// 单条连接 / 监听
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct SshNetConn {
+    /// tcp / udp
+    pub proto: String,
+    /// 本地地址:端口
+    pub local: String,
+    /// 远端地址:端口（LISTEN 时为空）
+    pub remote: Option<String>,
+    /// 状态（LISTEN / ESTAB / TIME-WAIT ...）
+    pub state: String,
+    /// 关联进程 pid（需权限，可能为空）
+    pub pid: Option<u32>,
+    /// 关联进程名
+    pub process: Option<String>,
+}
+
+/// 网络汇总
+#[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct SshNetInfo {
+    /// 网卡地址
+    pub interfaces: Vec<SshNetInterface>,
+    /// 网卡流量
+    pub traffic: Vec<SshNetTraffic>,
+    /// Top 连接 / 监听
+    pub conns: Vec<SshNetConn>,
+    /// 监听端口数
+    pub listen_count: u32,
+    /// TCP 重传数（/proc/net/snmp）
+    pub tcp_retrans: Option<u64>,
+}
+
 /// 一次实时采集的完整视图
 #[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct SshMonitorOverview {
@@ -239,6 +309,8 @@ pub struct SshMonitorOverview {
     pub processes: Vec<SshProcessRow>,
     /// 进程总数（取自 /proc/loadavg 的 total；不可用时为空）
     pub process_count: Option<i64>,
+    /// 网络信息
+    pub network: SshNetInfo,
     /// 采集过程中的降级提示（某段命令缺失等）
     pub warnings: Vec<String>,
 }
@@ -260,6 +332,10 @@ pub struct SshMonitorSamplePoint {
     pub disk_used_bytes: Option<i64>,
     /// 1 分钟负载
     pub load1: Option<f64>,
+    /// 网卡累计接收字节（所有网卡求和）
+    pub net_rx_bytes: Option<i64>,
+    /// 网卡累计发送字节（所有网卡求和）
+    pub net_tx_bytes: Option<i64>,
 }
 
 /// 按 `@@@NAME@@@` 标记把输出切成段（标记行本身不入段内容）
@@ -587,6 +663,262 @@ fn parse_ps(text: &str, limit: usize) -> Vec<SshProcessRow> {
     out
 }
 
+/// 解析 `/proc/net/dev`（网卡流量，累计字节/包）
+fn parse_net_dev(text: &str) -> Vec<SshNetTraffic> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.contains('|') {
+            continue;
+        }
+        let Some((name, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        if fields.len() < 16 {
+            continue;
+        }
+        let pick = |index: usize| {
+            fields
+                .get(index)
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        out.push(SshNetTraffic {
+            name: name.to_string(),
+            rx_bytes: pick(0),
+            rx_pkts: pick(1),
+            rx_errs: pick(2),
+            tx_bytes: pick(8),
+            tx_pkts: pick(9),
+            tx_errs: pick(10),
+        });
+    }
+    out
+}
+
+/// 解析 `/proc/net/snmp` 的 TCP `RetransSegs`
+fn parse_net_snmp(text: &str) -> Option<u64> {
+    let mut index: Option<usize> = None;
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix("Tcp:") else {
+            continue;
+        };
+        let cols: Vec<&str> = rest.split_whitespace().collect();
+        match index {
+            None => {
+                index = cols.iter().position(|col| *col == "RetransSegs");
+            }
+            Some(idx) => {
+                if let Some(value) = cols.get(idx).and_then(|v| v.parse::<u64>().ok()) {
+                    return Some(value);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 从 `users:(("name",pid=123,fd=4))` 提取 (pid, name)
+fn parse_ss_process(tokens: &[&str]) -> (Option<u32>, Option<String>) {
+    let joined = tokens.join(" ");
+    let pid = joined
+        .split("pid=")
+        .nth(1)
+        .and_then(|rest| {
+            rest.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+                .parse::<u32>()
+                .ok()
+        });
+    let name = joined
+        .split("((\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .map(ToString::to_string);
+    (pid, name)
+}
+
+/// 解析 `ss -tunap` / `netstat -tunap` 的连接与监听
+fn parse_net_conn(text: &str) -> Vec<SshNetConn> {
+    let mut out = Vec::new();
+    let is_ss = text.lines().any(|line| line.contains("Netid"));
+    for line in text.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.is_empty() {
+            continue;
+        }
+        let head = cols[0];
+        if head.eq_ignore_ascii_case("netid")
+            || head.eq_ignore_ascii_case("proto")
+            || head.eq_ignore_ascii_case("active")
+        {
+            continue;
+        }
+        let proto0 = head.to_ascii_lowercase();
+        if !(proto0.starts_with("tcp") || proto0.starts_with("udp")) {
+            continue;
+        }
+        let proto = if proto0.starts_with("udp") {
+            "udp".to_string()
+        } else {
+            "tcp".to_string()
+        };
+        let conn = if is_ss {
+            if cols.len() < 6 {
+                continue;
+            }
+            let state = cols[1].to_string();
+            let local = cols[4].to_string();
+            let peer = cols[5];
+            let remote = if peer.contains(":*") || peer == "*:*" {
+                None
+            } else {
+                Some(peer.to_string())
+            };
+            let (pid, process) = parse_ss_process(&cols[6..]);
+            SshNetConn {
+                proto,
+                local,
+                remote,
+                state,
+                pid,
+                process,
+            }
+        } else {
+            if cols.len() < 6 {
+                continue;
+            }
+            let local = cols[3].to_string();
+            let foreign = cols[4];
+            let remote = if foreign.contains(":*") || foreign == "*:*" {
+                None
+            } else {
+                Some(foreign.to_string())
+            };
+            let state = cols[5].to_string();
+            let (pid, process) = cols
+                .get(6)
+                .and_then(|item| item.split_once('/'))
+                .map_or((None, None), |(pid, name)| {
+                    (pid.parse::<u32>().ok(), Some(name.to_string()))
+                });
+            SshNetConn {
+                proto,
+                local,
+                remote,
+                state,
+                pid,
+                process,
+            }
+        };
+        out.push(conn);
+        if out.len() >= 40 {
+            break;
+        }
+    }
+    out
+}
+
+/// 解析 `ip -o addr`（best effort；失败返回空，靠 `/proc/net/dev` 兜底网卡名）
+fn parse_net_addrs(text: &str) -> Vec<SshNetInterface> {
+    use std::collections::BTreeMap;
+    let mut map: BTreeMap<String, SshNetInterface> = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let Some((_, after)) = line.split_once(':') else {
+            continue;
+        };
+        let raw_name = after.split_whitespace().next().unwrap_or("");
+        let name = raw_name.trim_end_matches(':').to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let tokens: Vec<&str> = after.split_whitespace().skip(1).collect();
+        let entry = map.entry(name.clone()).or_insert_with(|| SshNetInterface {
+            name: name.clone(),
+            up: false,
+            ip: String::new(),
+            mac: None,
+            mtu: None,
+        });
+        if let Some(flags) = line
+            .split('<')
+            .nth(1)
+            .and_then(|rest| rest.split('>').next())
+            && flags.split(',').any(|flag| flag == "UP")
+        {
+            entry.up = true;
+        }
+        if let Some(pos) = tokens.iter().position(|token| *token == "mtu") {
+            entry.mtu = tokens.get(pos + 1).and_then(|v| v.parse::<u32>().ok());
+        }
+        if let Some(pos) = tokens.iter().position(|token| *token == "link/ether") {
+            entry.mac = tokens.get(pos + 1).map(|v| (*v).to_string());
+        }
+        if let Some(pos) = tokens
+            .iter()
+            .position(|token| *token == "inet" || *token == "inet6")
+            && let Some(addr) = tokens.get(pos + 1)
+        {
+            let addr = addr.split('/').next().unwrap_or(addr);
+            if !entry.ip.is_empty() {
+                entry.ip.push(' ');
+            }
+            entry.ip.push_str(addr);
+        }
+    }
+    map.into_values().collect()
+}
+
+/// 由分节结果构建网络视图
+fn build_network(sections: &HashMap<String, String>) -> SshNetInfo {
+    let traffic = sections
+        .get("NETDEV")
+        .map(|section| parse_net_dev(section))
+        .unwrap_or_default();
+    let conns = sections
+        .get("NETCONN")
+        .map(|section| parse_net_conn(section))
+        .unwrap_or_default();
+    let mut interfaces = sections
+        .get("NETADDR")
+        .map(|section| parse_net_addrs(section))
+        .unwrap_or_default();
+    for item in &traffic {
+        if !interfaces.iter().any(|iface| iface.name == item.name) {
+            interfaces.push(SshNetInterface {
+                name: item.name.clone(),
+                up: true,
+                ip: String::new(),
+                mac: None,
+                mtu: None,
+            });
+        }
+    }
+    let listen_count = u32::try_from(
+        conns
+            .iter()
+            .filter(|conn| conn.state.eq_ignore_ascii_case("LISTEN"))
+            .count(),
+    )
+    .unwrap_or(0);
+    let tcp_retrans = sections
+        .get("NETSNMP")
+        .and_then(|section| parse_net_snmp(section));
+    SshNetInfo {
+        interfaces,
+        traffic,
+        conns,
+        listen_count,
+        tcp_retrans,
+    }
+}
+
 /// 当前时间（epoch 毫秒）
 fn now_millis() -> i64 {
     SystemTime::now()
@@ -654,6 +986,8 @@ fn assemble_overview(
         .map(|section| parse_ps(section, TOP_PROCESS_LIMIT))
         .unwrap_or_default();
 
+    let network = build_network(sections);
+
     SshMonitorOverview {
         target_id: target_id.to_string(),
         collected_at_ms: now_millis(),
@@ -663,6 +997,7 @@ fn assemble_overview(
         disks,
         processes,
         process_count,
+        network,
         warnings,
     }
 }
@@ -776,13 +1111,29 @@ async fn store_sample(
     } else {
         0.0
     };
+    let net_rx: i64 = overview
+        .network
+        .traffic
+        .iter()
+        .map(|item| i64::try_from(item.rx_bytes).unwrap_or(i64::MAX))
+        .sum();
+    let net_tx: i64 = overview
+        .network
+        .traffic
+        .iter()
+        .map(|item| i64::try_from(item.tx_bytes).unwrap_or(i64::MAX))
+        .sum();
+    let net_conn = i32::try_from(overview.network.conns.len()).unwrap_or(i32::MAX);
+    let net_listen = i32::try_from(overview.network.listen_count).unwrap_or(i32::MAX);
+    let net_json = serde_json::to_string(&overview.network).unwrap_or_else(|_| "{}".to_string());
     let sql = format!(
         "INSERT INTO {prefix}ops_ssh_monitor_sample \
          (id, target_id, ok, error, hostname, os_name, os_version, kernel, arch, uptime_secs, \
           load1, load5, load15, mem_total_bytes, mem_used_bytes, mem_available_bytes, mem_used_percent, \
           swap_total_bytes, swap_used_bytes, disk_total_bytes, disk_used_bytes, disk_used_percent, \
-          disk_mounts, process_count, top_processes, latency_ms) \
-         VALUES ($1,$2,1,NULL,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)"
+          disk_mounts, process_count, top_processes, latency_ms, \
+          net_rx_bytes, net_tx_bytes, net_conn_count, net_listen_count, net_json) \
+         VALUES ($1,$2,1,NULL,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)"
     );
     sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(utils::snowflake::next_id() as i64)
@@ -809,6 +1160,11 @@ async fn store_sample(
         .bind(overview.process_count.map(|value| value as i32))
         .bind(procs_json)
         .bind(i32::try_from(overview.latency_ms).unwrap_or(i32::MAX))
+        .bind(net_rx)
+        .bind(net_tx)
+        .bind(net_conn)
+        .bind(net_listen)
+        .bind(net_json)
         .execute(&pool)
         .await
         .map_err(|err| SshMonitorError::Internal(format!("写入监控样本失败: {err}")))?;
@@ -866,7 +1222,7 @@ pub async fn history(
     let limit = limit.unwrap_or(DEFAULT_HISTORY_LIMIT).clamp(1, 5000);
     let sql = format!(
         "SELECT collected_at, ok, mem_used_percent, mem_used_bytes, disk_used_percent, \
-         disk_used_bytes, load1 FROM {prefix}ops_ssh_monitor_sample \
+         disk_used_bytes, load1, net_rx_bytes, net_tx_bytes FROM {prefix}ops_ssh_monitor_sample \
          WHERE target_id = $1 AND collected_at >= NOW() - make_interval(mins => $2) \
          ORDER BY collected_at DESC LIMIT $3"
     );
@@ -878,6 +1234,8 @@ pub async fn history(
         Option<f32>,
         Option<i64>,
         Option<f32>,
+        Option<i64>,
+        Option<i64>,
     );
     let rows = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(sql))
         .bind(target_id)
@@ -889,7 +1247,17 @@ pub async fn history(
     let mut points: Vec<SshMonitorSamplePoint> = rows
         .into_iter()
         .map(
-            |(at, ok, mem_percent, mem_used, disk_percent, disk_used, load1)| SshMonitorSamplePoint {
+            |(
+                at,
+                ok,
+                mem_percent,
+                mem_used,
+                disk_percent,
+                disk_used,
+                load1,
+                net_rx,
+                net_tx,
+            )| SshMonitorSamplePoint {
                 collected_at_ms: at.timestamp_millis(),
                 ok: ok != 0,
                 mem_used_percent: mem_percent.map(f64::from),
@@ -897,6 +1265,8 @@ pub async fn history(
                 disk_used_percent: disk_percent.map(f64::from),
                 disk_used_bytes: disk_used,
                 load1: load1.map(f64::from),
+                net_rx_bytes: net_rx,
+                net_tx_bytes: net_tx,
             },
         )
         .collect();
@@ -988,6 +1358,201 @@ async fn cleanup_tenant_samples(pool: &sqlx::PgPool) -> Result<(), String> {
         .await
         .map_err(|err| format!("清理失败: {err}"))?;
     Ok(())
+}
+
+// ======================== 远程 kill 进程（写操作，默认关闭） ========================
+
+/// 默认保护进程黑名单（按 comm 关键词匹配）
+const DEFAULT_KILL_DENYLIST: &[&str] = &[
+    "systemd",
+    "init",
+    "sshd",
+    "kthreadd",
+    "systemd-journald",
+    "systemd-logind",
+    "dbus-daemon",
+];
+
+fn env_flag(name: &str) -> bool {
+    std::env::var(name).ok().is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+/// 是否启用远程 kill（全局环境开关，默认关闭）
+fn kill_enabled() -> bool {
+    env_flag("SSH_PROCESS_KILL_ENABLED")
+}
+
+/// 是否允许 `-9` 强杀（默认关闭）
+fn kill_allow_kill9() -> bool {
+    env_flag("SSH_PROCESS_KILL_ALLOW_KILL9")
+}
+
+/// 保护进程黑名单（`SSH_PROCESS_KILL_DENYLIST` 逗号分隔；留空用内置默认）
+fn kill_denylist() -> Vec<String> {
+    let raw = std::env::var("SSH_PROCESS_KILL_DENYLIST").unwrap_or_default();
+    if raw.trim().is_empty() {
+        DEFAULT_KILL_DENYLIST
+            .iter()
+            .map(|item| (*item).to_string())
+            .collect()
+    } else {
+        raw.split(',')
+            .map(|item| item.trim().to_string())
+            .filter(|item| !item.is_empty())
+            .collect()
+    }
+}
+
+/// 远程 kill 结果
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct SshKillResult {
+    /// 目标 pid
+    pub pid: u32,
+    /// 实际信号：TERM / KILL
+    pub signal: String,
+    /// 是否成功（kill 退出码为 0）
+    pub ok: bool,
+    /// 远端退出码
+    pub exit_status: Option<u32>,
+    /// 输出 / 错误
+    pub output: String,
+}
+
+/// 执行单条受控命令并收集输出（timeout 包裹）
+async fn run_exec(
+    spec: &remote_shell::SshTargetSpec,
+    command: &str,
+    timeout: Duration,
+) -> Result<remote_shell::ExecOutput, SshMonitorError> {
+    let executed = tokio::time::timeout(timeout, remote_shell::exec(spec, command)).await;
+    match executed {
+        Err(_) => Err(SshMonitorError::Timeout(format!(
+            "命令执行超时（{} 秒）",
+            timeout.as_secs()
+        ))),
+        Ok(Err(err)) => Err(map_ssh_error(err)),
+        Ok(Ok(output)) => Ok(output),
+    }
+}
+
+/// 远程结束指定进程（高危写操作：默认关闭 + 黑名单 + 信号白名单 + 数字 pid）
+///
+/// # Errors
+///
+/// 未启用、受保护进程、pid 非法、连接/认证失败、执行超时。
+pub async fn kill_process(
+    target_id: i64,
+    pid: u32,
+    signal: &str,
+    confirm: bool,
+) -> Result<SshKillResult, SshMonitorError> {
+    if !kill_enabled() {
+        return Err(SshMonitorError::BadRequest(
+            "远程 kill 未启用（需环境变量 SSH_PROCESS_KILL_ENABLED=true）".to_string(),
+        ));
+    }
+    if pid <= 1 {
+        return Err(SshMonitorError::BadRequest(
+            "禁止结束系统关键进程（pid<=1）".to_string(),
+        ));
+    }
+    let sig = match signal.trim().to_ascii_uppercase().as_str() {
+        "TERM" | "SIGTERM" | "15" => "TERM",
+        "KILL" | "SIGKILL" | "9" => {
+            if !kill_allow_kill9() {
+                return Err(SshMonitorError::BadRequest(
+                    "未启用强杀（需环境变量 SSH_PROCESS_KILL_ALLOW_KILL9=true）".to_string(),
+                ));
+            }
+            if !confirm {
+                return Err(SshMonitorError::BadRequest("强杀需 confirm=true 二次确认".to_string()));
+            }
+            "KILL"
+        }
+        other => {
+            return Err(SshMonitorError::BadRequest(format!(
+                "不支持的信号：{other}（仅 TERM / KILL）"
+            )));
+        }
+    };
+
+    let row = ssh_service::load_target_row(target_id)
+        .await
+        .map_err(|message| {
+            if message.contains("不存在") {
+                SshMonitorError::NotFound(message)
+            } else {
+                SshMonitorError::Internal(message)
+            }
+        })?;
+    if row.enabled == 0 {
+        return Err(SshMonitorError::BadRequest(format!(
+            "主机「{}」已停用",
+            row.target_name
+        )));
+    }
+    let strict = row.strict_host_key_check != 0;
+    let has_fingerprint = row
+        .host_key_fingerprint
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty());
+    if strict && !has_fingerprint {
+        return Err(SshMonitorError::BadRequest(format!(
+            "主机「{}」未记录主机指纹，请先扫描指纹并确认",
+            row.target_name
+        )));
+    }
+    let auth = ssh_service::auth_from_row(&row).map_err(SshMonitorError::BadRequest)?;
+    let spec = ssh_service::spec_from_row(&row, auth, strict && has_fingerprint)
+        .map_err(SshMonitorError::BadRequest)?;
+    let timeout = spec.timeout() + Duration::from_secs(COLLECT_TIMEOUT_MARGIN_SECS);
+
+    // 1) 取 comm 做黑名单校验（pid 为 u32，无注入面）
+    let comm_cmd = format!("ps -o comm= -p {pid}");
+    let comm_out = run_exec(&spec, &comm_cmd, timeout).await?;
+    let comm = String::from_utf8_lossy(&comm_out.stdout).trim().to_string();
+    if comm.is_empty() {
+        return Err(SshMonitorError::BadRequest(format!(
+            "进程 {pid} 不存在或已退出"
+        )));
+    }
+    let denylist = kill_denylist();
+    if denylist
+        .iter()
+        .any(|name| comm == *name || comm.contains(name.as_str()))
+    {
+        return Err(SshMonitorError::BadRequest(format!(
+            "进程 {comm}({pid}) 受保护，拒绝 kill"
+        )));
+    }
+
+    // 2) 执行 kill（固定模板 + 数字 pid + 白名单信号）
+    let kill_cmd = format!("kill -{sig} {pid}");
+    let out = run_exec(&spec, &kill_cmd, timeout).await?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let mut output = stdout.trim().to_string();
+    if !stderr.trim().is_empty() {
+        if !output.is_empty() {
+            output.push('\n');
+        }
+        output.push_str(stderr.trim());
+    }
+    let ok = out.exit_status == Some(0);
+    info!(target_id, pid, comm = %comm, signal = sig, ok, "ssh kill process");
+    Ok(SshKillResult {
+        pid,
+        signal: sig.to_string(),
+        ok,
+        exit_status: out.exit_status,
+        output,
+    })
 }
 
 #[cfg(test)]

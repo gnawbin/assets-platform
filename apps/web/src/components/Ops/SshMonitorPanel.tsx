@@ -1,24 +1,29 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import {
     ActionIcon,
     Alert,
     Badge,
+    Button,
     Card,
+    Checkbox,
     Group,
     Loader,
+    Modal,
     Progress,
     ScrollArea,
+    SegmentedControl,
     SimpleGrid,
     Stack,
     Table,
     Text,
     Tooltip,
 } from '@mantine/core';
-import { IconAlertTriangle, IconRefresh } from '@tabler/icons-react';
+import { IconAlertTriangle, IconRefresh, IconSkull } from '@tabler/icons-react';
+import { notifications } from '@mantine/notifications';
 
-import type { SshMonitorOverview } from '@/services/sshService';
+import { killSshProcess, type SshMonitorOverview } from '@/services/sshService';
 
 function formatBytes(value: number): string {
     if (!Number.isFinite(value) || value <= 0) return '0 B';
@@ -61,6 +66,41 @@ export default function SshMonitorPanel({
     error,
     onRefresh,
 }: SshMonitorPanelProps) {
+    const [killTarget, setKillTarget] = useState<{ pid: number; command: string } | null>(null);
+    const [killSignal, setKillSignal] = useState<'TERM' | 'KILL'>('TERM');
+    const [killConfirm, setKillConfirm] = useState(false);
+    const [killing, setKilling] = useState(false);
+
+    const submitKill = async () => {
+        if (!killTarget || !overview) return;
+        try {
+            setKilling(true);
+            const result = await killSshProcess(
+                overview.target_id,
+                killTarget.pid,
+                killSignal,
+                killConfirm,
+            );
+            notifications.show({
+                color: result.ok ? 'teal' : 'red',
+                title: result.ok ? '已发送信号' : '执行失败',
+                message: `${killSignal} → PID ${killTarget.pid}${result.output ? `：${result.output}` : ''}`,
+            });
+            setKillTarget(null);
+            setKillConfirm(false);
+            setKillSignal('TERM');
+            onRefresh();
+        } catch (err) {
+            notifications.show({
+                color: 'red',
+                title: 'kill 失败',
+                message: err instanceof Error ? err.message : '请求失败',
+            });
+        } finally {
+            setKilling(false);
+        }
+    };
+
     return (
         <Stack gap="sm">
             <Group justify="space-between">
@@ -195,6 +235,7 @@ export default function SshMonitorPanel({
                                             <Table.Th>MEM%</Table.Th>
                                             <Table.Th>RSS</Table.Th>
                                             <Table.Th>命令</Table.Th>
+                                            <Table.Th>操作</Table.Th>
                                         </Table.Tr>
                                     </Table.Thead>
                                     <Table.Tbody>
@@ -208,6 +249,95 @@ export default function SshMonitorPanel({
                                                 <Table.Td>
                                                     <Text size="xs" lineClamp={1}>{proc.command}</Text>
                                                 </Table.Td>
+                                                <Table.Td>
+                                                    <Tooltip label={proc.pid <= 1 ? '系统进程不可结束' : '结束进程'}>
+                                                        <ActionIcon
+                                                            variant="light"
+                                                            color="red"
+                                                            aria-label="结束进程"
+                                                            disabled={proc.pid <= 1}
+                                                            onClick={() => {
+                                                                setKillSignal('TERM');
+                                                                setKillConfirm(false);
+                                                                setKillTarget({ pid: proc.pid, command: proc.command });
+                                                            }}
+                                                        >
+                                                            <IconSkull size={16} />
+                                                        </ActionIcon>
+                                                    </Tooltip>
+                                                </Table.Td>
+                                            </Table.Tr>
+                                        ))}
+                                    </Table.Tbody>
+                                </Table>
+                            </ScrollArea>
+                        )}
+                    </Stack>
+
+                    <Stack gap={4}>
+                        <Group justify="space-between">
+                            <Text size="sm" fw={600}>网络</Text>
+                            <Text size="xs" c="dimmed">
+                                监听 {overview.network.listen_count} · 连接 {overview.network.conns.length}
+                            </Text>
+                        </Group>
+                        {overview.network.traffic.length === 0 ? (
+                            <Text size="xs" c="dimmed">无网络数据</Text>
+                        ) : (
+                            <Table withTableBorder verticalSpacing="xs">
+                                <Table.Thead>
+                                    <Table.Tr>
+                                        <Table.Th>网卡</Table.Th>
+                                        <Table.Th>状态</Table.Th>
+                                        <Table.Th>IP</Table.Th>
+                                        <Table.Th>接收 / 发送</Table.Th>
+                                    </Table.Tr>
+                                </Table.Thead>
+                                <Table.Tbody>
+                                    {overview.network.traffic.map((traffic) => {
+                                        const iface = overview.network.interfaces.find(
+                                            (item) => item.name === traffic.name,
+                                        );
+                                        return (
+                                            <Table.Tr key={traffic.name}>
+                                                <Table.Td>{traffic.name}</Table.Td>
+                                                <Table.Td>{iface?.up ? 'UP' : '—'}</Table.Td>
+                                                <Table.Td><Text size="xs">{iface?.ip || '—'}</Text></Table.Td>
+                                                <Table.Td>
+                                                    <Text size="xs">
+                                                        {formatBytes(traffic.rx_bytes)} / {formatBytes(traffic.tx_bytes)}
+                                                    </Text>
+                                                </Table.Td>
+                                            </Table.Tr>
+                                        );
+                                    })}
+                                </Table.Tbody>
+                            </Table>
+                        )}
+                        {overview.network.conns.length > 0 && (
+                            <ScrollArea>
+                                <Table striped withTableBorder verticalSpacing="xs">
+                                    <Table.Thead>
+                                        <Table.Tr>
+                                            <Table.Th>协议</Table.Th>
+                                            <Table.Th>状态</Table.Th>
+                                            <Table.Th>本地</Table.Th>
+                                            <Table.Th>远端</Table.Th>
+                                            <Table.Th>进程</Table.Th>
+                                        </Table.Tr>
+                                    </Table.Thead>
+                                    <Table.Tbody>
+                                        {overview.network.conns.slice(0, 20).map((conn, index) => (
+                                            <Table.Tr key={`${conn.proto}-${conn.local}-${index}`}>
+                                                <Table.Td>{conn.proto}</Table.Td>
+                                                <Table.Td>{conn.state}</Table.Td>
+                                                <Table.Td><Text size="xs">{conn.local}</Text></Table.Td>
+                                                <Table.Td><Text size="xs">{conn.remote ?? '—'}</Text></Table.Td>
+                                                <Table.Td>
+                                                    <Text size="xs">
+                                                        {conn.process ?? '—'}{conn.pid ? `(${conn.pid})` : ''}
+                                                    </Text>
+                                                </Table.Td>
                                             </Table.Tr>
                                         ))}
                                     </Table.Tbody>
@@ -217,6 +347,45 @@ export default function SshMonitorPanel({
                     </Stack>
                 </>
             )}
+
+            <Modal
+                opened={killTarget !== null}
+                onClose={() => setKillTarget(null)}
+                title="结束进程"
+                centered
+            >
+                <Stack gap="sm">
+                    {killTarget && (
+                        <Text size="sm">目标：PID {killTarget.pid} · {killTarget.command}</Text>
+                    )}
+                    <SegmentedControl
+                        value={killSignal}
+                        onChange={(value) => setKillSignal(value as 'TERM' | 'KILL')}
+                        data={[
+                            { label: 'TERM（推荐）', value: 'TERM' },
+                            { label: 'KILL（强杀）', value: 'KILL' },
+                        ]}
+                    />
+                    {killSignal === 'KILL' && (
+                        <Checkbox
+                            checked={killConfirm}
+                            onChange={(event) => setKillConfirm(event.currentTarget.checked)}
+                            label="我确认强制结束（-9，可能丢失数据）"
+                        />
+                    )}
+                    <Group justify="flex-end">
+                        <Button variant="default" onClick={() => setKillTarget(null)}>取消</Button>
+                        <Button
+                            color="red"
+                            loading={killing}
+                            disabled={killSignal === 'KILL' && !killConfirm}
+                            onClick={() => void submitKill()}
+                        >
+                            确认结束
+                        </Button>
+                    </Group>
+                </Stack>
+            </Modal>
         </Stack>
     );
 }

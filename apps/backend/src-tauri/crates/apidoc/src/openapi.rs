@@ -206,6 +206,7 @@ use utoipa::{Modify, OpenApi};
         api::ssh_routes::get_monitor_overview,
         api::ssh_routes::get_monitor_history,
         api::ssh_routes::collect_monitor_now,
+        api::ssh_routes::kill_process,
         // 大文件上传
         api::upload_routes::init_upload,
         api::upload_routes::start_upload,

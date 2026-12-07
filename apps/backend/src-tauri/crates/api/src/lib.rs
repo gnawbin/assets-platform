@@ -825,6 +825,10 @@ fn create_router(pool: sqlx::PgPool) -> Router {
             "/api/ops/ssh/targets/{id}/monitor/collect",
             post(ssh_routes::collect_monitor_now),
         )
+        .route(
+            "/api/ops/ssh/targets/{id}/processes/{pid}/kill",
+            post(ssh_routes::kill_process),
+        )
         .route("/api/ops/ssh/sessions", get(ssh_routes::list_sessions))
         .route(
             "/api/ops/ssh/sessions/{sessionId}",

@@ -22,6 +22,7 @@ import {
     getSshTarget,
     getSshSessions,
     getSshTargets,
+    killSshProcess,
     openSshSession,
     probeDraftSshTarget,
     probeSshTarget,
@@ -242,6 +243,20 @@ describe('sshService 与 COMMAND_ROUTE_MAP 契约', () => {
         expect(url).toBe(`${API_BASE}/ops/ssh/targets/t-9/monitor/collect`);
         expect(init.method).toBe('POST');
         expect(init.body).toBeUndefined();
+    });
+
+    it('kill 进程：id/pid 进路径，signal/confirm 进 body', async () => {
+        expect(COMMAND_ROUTE_MAP.kill_ssh_process).toEqual({
+            method: 'POST',
+            path: '/api/ops/ssh/targets/{id}/processes/{pid}/kill',
+        });
+
+        await killSshProcess('t-9', 4321, 'KILL', true);
+
+        const [url, init] = callAt();
+        expect(url).toBe(`${API_BASE}/ops/ssh/targets/t-9/processes/4321/kill`);
+        expect(init.method).toBe('POST');
+        expect(JSON.parse(String(init.body))).toEqual({ signal: 'KILL', confirm: true });
     });
 });
 
