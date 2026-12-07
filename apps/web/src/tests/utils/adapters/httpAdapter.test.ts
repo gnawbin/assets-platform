@@ -193,6 +193,9 @@ const REGISTERED_COMMANDS: string[] = [
     'get_ssh_sessions',
     'open_ssh_session',
     'close_ssh_session',
+    'get_ssh_monitor_overview',
+    'get_ssh_monitor_history',
+    'collect_ssh_monitor_now',
 ];
 
 describe('httpAdapter 命令路由映射表', () => {

@@ -14,8 +14,11 @@ import { COMMAND_ROUTE_MAP } from '@/utils/adapters/httpAdapter';
 import {
     buildSshWsUrl,
     closeSshSession,
+    collectSshMonitorNow,
     createSshTarget,
     deleteSshTarget,
+    getSshMonitorHistory,
+    getSshMonitorOverview,
     getSshTarget,
     getSshSessions,
     getSshTargets,
@@ -198,6 +201,46 @@ describe('sshService 与 COMMAND_ROUTE_MAP 契约', () => {
         const [url, init] = callAt();
         expect(url).toBe(`${API_BASE}/ops/ssh/sessions/s-1`);
         expect(init.method).toBe('DELETE');
+        expect(init.body).toBeUndefined();
+    });
+
+    it('主机监控：3 个命令已登记且路径与后端一致', () => {
+        expect(COMMAND_ROUTE_MAP.get_ssh_monitor_overview).toEqual({
+            method: 'GET',
+            path: '/api/ops/ssh/targets/{id}/monitor',
+        });
+        expect(COMMAND_ROUTE_MAP.get_ssh_monitor_history).toEqual({
+            method: 'GET',
+            path: '/api/ops/ssh/targets/{id}/monitor/history',
+        });
+        expect(COMMAND_ROUTE_MAP.collect_ssh_monitor_now).toEqual({
+            method: 'POST',
+            path: '/api/ops/ssh/targets/{id}/monitor/collect',
+        });
+    });
+
+    it('实时监控：GET /targets/{id}/monitor（id 只进路径）', async () => {
+        await getSshMonitorOverview('t-9');
+
+        const [url, init] = callAt();
+        expect(url).toBe(`${API_BASE}/ops/ssh/targets/t-9/monitor`);
+        expect(init.method).toBe('GET');
+    });
+
+    it('历史趋势：minutes / limit 进查询串', async () => {
+        await getSshMonitorHistory('t-9', 60, 200);
+
+        const [url, init] = callAt();
+        expect(url).toBe(`${API_BASE}/ops/ssh/targets/t-9/monitor/history?minutes=60&limit=200`);
+        expect(init.method).toBe('GET');
+    });
+
+    it('立即采集：POST /targets/{id}/monitor/collect（id 只进路径）', async () => {
+        await collectSshMonitorNow('t-9');
+
+        const [url, init] = callAt();
+        expect(url).toBe(`${API_BASE}/ops/ssh/targets/t-9/monitor/collect`);
+        expect(init.method).toBe('POST');
         expect(init.body).toBeUndefined();
     });
 });

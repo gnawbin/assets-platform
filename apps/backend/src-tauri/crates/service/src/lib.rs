@@ -27,6 +27,8 @@ pub mod sandbox_audit;
 pub mod session_service;
 // SSH 终端：主机配置 CRUD + 指纹探测 + 会话 hub + 空闲回收
 pub mod ssh_service;
+// SSH 主机监控：内存 / 磁盘 / 系统 / 进程采集 + 历史趋势（只读）
+pub mod ssh_monitor_service;
 pub mod tenant_service;
 pub mod user_service;
 

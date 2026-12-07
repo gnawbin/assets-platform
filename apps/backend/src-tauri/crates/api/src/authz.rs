@@ -403,6 +403,17 @@ pub const ROUTE_PERMS: &[(&str, &str, &str)] = &[
     ("PUT", "/api/ops/ssh/targets/{id}", "ssh:target:update"),
     ("DELETE", "/api/ops/ssh/targets/{id}", "ssh:target:delete"),
     ("POST", "/api/ops/ssh/targets/{id}/probe", "ssh:target:test"),
+    ("GET", "/api/ops/ssh/targets/{id}/monitor", "ssh:monitor:view"),
+    (
+        "GET",
+        "/api/ops/ssh/targets/{id}/monitor/history",
+        "ssh:monitor:view",
+    ),
+    (
+        "POST",
+        "/api/ops/ssh/targets/{id}/monitor/collect",
+        "ssh:monitor:collect",
+    ),
     ("GET", "/api/ops/ssh/sessions", "ssh:session:list"),
     ("POST", "/api/ops/ssh/sessions", "ssh:session:open"),
     ("DELETE", "/api/ops/ssh/sessions/{sessionId}", "ssh:session:close"),

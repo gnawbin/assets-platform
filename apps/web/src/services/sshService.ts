@@ -161,3 +161,97 @@ export function buildSshWsUrl(sessionId: string, ticket: string): string {
     const wsOrigin = origin.replace(/^http/, 'ws');
     return `${wsOrigin}/api/ops/ssh/sessions/${encodeURIComponent(sessionId)}/ws?ticket=${encodeURIComponent(ticket)}`;
 }
+
+// ======================== 主机监控（内存 / 磁盘 / 系统 / 进程） ========================
+
+/** 系统信息 */
+export interface SshSystemInfo {
+    hostname: string | null;
+    os_name: string | null;
+    os_version: string | null;
+    pretty_name: string | null;
+    kernel: string | null;
+    arch: string | null;
+    uptime_secs: number | null;
+    load1: number | null;
+    load5: number | null;
+    load15: number | null;
+}
+
+/** 内存 / Swap 信息（字节） */
+export interface SshMemoryInfo {
+    total_bytes: number;
+    used_bytes: number;
+    free_bytes: number;
+    available_bytes: number;
+    buffers_bytes: number;
+    cached_bytes: number;
+    used_percent: number;
+    swap_total_bytes: number;
+    swap_used_bytes: number;
+}
+
+/** 单个磁盘挂载点 */
+export interface SshDiskMount {
+    filesystem: string;
+    mount: string;
+    total_bytes: number;
+    used_bytes: number;
+    available_bytes: number;
+    used_percent: number;
+}
+
+/** 单条进程信息 */
+export interface SshProcessRow {
+    pid: number;
+    ppid: number | null;
+    user: string;
+    cpu_percent: number;
+    mem_percent: number;
+    rss_bytes: number;
+    stat: string | null;
+    command: string;
+}
+
+/** 实时监控快照 */
+export interface SshMonitorOverview {
+    target_id: string;
+    collected_at_ms: number;
+    latency_ms: number;
+    system: SshSystemInfo;
+    memory: SshMemoryInfo;
+    disks: SshDiskMount[];
+    processes: SshProcessRow[];
+    process_count: number | null;
+    warnings: string[];
+}
+
+/** 趋势采样点（只读标量） */
+export interface SshMonitorSamplePoint {
+    collected_at_ms: number;
+    ok: boolean;
+    mem_used_percent: number | null;
+    mem_used_bytes: number | null;
+    disk_used_percent: number | null;
+    disk_used_bytes: number | null;
+    load1: number | null;
+}
+
+/** 实时监控快照（同时按最小间隔节流落库，供趋势） */
+export function getSshMonitorOverview(id: string): Promise<SshMonitorOverview> {
+    return api.get<SshMonitorOverview>('get_ssh_monitor_overview', { id });
+}
+
+/** 历史趋势（minutes 回看区间 / limit 最大点数） */
+export function getSshMonitorHistory(
+    id: string,
+    minutes?: number,
+    limit?: number,
+): Promise<SshMonitorSamplePoint[]> {
+    return api.get<SshMonitorSamplePoint[]>('get_ssh_monitor_history', { id, minutes, limit });
+}
+
+/** 立即采集一次并落库 */
+export function collectSshMonitorNow(id: string): Promise<SshMonitorOverview> {
+    return api.post<SshMonitorOverview>('collect_ssh_monitor_now', { id });
+}

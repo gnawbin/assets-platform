@@ -21,6 +21,9 @@ pub const MIN_TIMEOUT_SECS: u64 = 3;
 pub const MAX_TIMEOUT_SECS: u64 = 60;
 /// 申请 PTY 时上报的终端类型（xterm.js 兼容性最好）
 pub const PTY_TERM: &str = "xterm-256color";
+/// 单次命令执行（[`crate::exec`]）的输出字节上限（stdout + stderr）：超出即截断并置
+/// [`ExecOutput::truncated`]，避免大文件 / 无限输出把内存打满。
+pub const MAX_EXEC_BYTES: usize = 1024 * 1024;
 
 /// SSH 认证材料
 ///
@@ -174,6 +177,23 @@ pub struct HostKeyInfo {
     pub fingerprint: String,
     /// 密钥算法，例如 `ssh-ed25519` / `rsa-sha2-512`
     pub key_type: String,
+}
+
+/// 一次性命令执行结果（非交互：`exec` 通道）
+///
+/// 与 [`SshSession`] 的交互式 PTY 通道不同，本类型一次性收集命令输出后即断开，
+/// 专供只读采集（内存 / 磁盘 / 系统 / 进程）使用。stdout / stderr 按原始字节返回，
+/// 上层按需做 UTF-8 有损解码。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecOutput {
+    /// 标准输出原始字节
+    pub stdout: Vec<u8>,
+    /// 标准错误原始字节（`ChannelMsg::ExtendedData` 中 `ext == 1` 的部分）
+    pub stderr: Vec<u8>,
+    /// 远端退出码；未收到 `ExitStatus` 时为 `None`
+    pub exit_status: Option<u32>,
+    /// 累计输出是否被 [`MAX_EXEC_BYTES`] 截断
+    pub truncated: bool,
 }
 
 /// 从会话读出的输出事件

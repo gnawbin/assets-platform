@@ -15,8 +15,9 @@ mod imp;
 
 pub use self::error::SshError;
 pub use self::spec::{
-    DEFAULT_PORT, HostKeyInfo, MAX_TIMEOUT_SECS, MIN_TIMEOUT_SECS, PTY_TERM, SessionCmd, SshAuth,
-    SshEvent, SshSession, SshTargetSpec, fingerprint_matches, normalize_fingerprint,
+    DEFAULT_PORT, ExecOutput, HostKeyInfo, MAX_EXEC_BYTES, MAX_TIMEOUT_SECS, MIN_TIMEOUT_SECS,
+    PTY_TERM, SessionCmd, SshAuth, SshEvent, SshSession, SshTargetSpec, fingerprint_matches,
+    normalize_fingerprint,
 };
 
 /// 编译期是否启用了 SSH 传输
@@ -66,6 +67,26 @@ pub async fn open(spec: &SshTargetSpec, cols: u32, rows: u32) -> Result<SshSessi
 /// 恒返回 [`SshError::Disabled`]。
 #[cfg(not(feature = "ssh"))]
 pub async fn open(_spec: &SshTargetSpec, _cols: u32, _rows: u32) -> Result<SshSession, SshError> {
+    Err(SshError::Disabled)
+}
+
+/// 认证并一次性执行一条命令，收集 stdout / stderr / 退出码（非交互，只读采集用）
+///
+/// # Errors
+///
+/// 同 [`open`]；命令被远端拒绝时返回 [`SshError::Rejected`]。
+#[cfg(feature = "ssh")]
+pub async fn exec(spec: &SshTargetSpec, command: &str) -> Result<ExecOutput, SshError> {
+    imp::exec(spec, command).await
+}
+
+/// 一次性执行一条命令（`ssh` feature 关闭时的占位实现）
+///
+/// # Errors
+///
+/// 恒返回 [`SshError::Disabled`]。
+#[cfg(not(feature = "ssh"))]
+pub async fn exec(_spec: &SshTargetSpec, _command: &str) -> Result<ExecOutput, SshError> {
     Err(SshError::Disabled)
 }
 

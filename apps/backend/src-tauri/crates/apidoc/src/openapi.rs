@@ -191,7 +191,7 @@ use utoipa::{Modify, OpenApi};
         api::container_routes::pod_metrics,
         api::container_routes::open_session,
         api::container_routes::close_session,
-        // 运维终端（SSH）：10 条 REST（WS 通道不登记到 OpenAPI）
+        // 运维终端（SSH）：REST（WS 通道不登记到 OpenAPI）
         api::ssh_routes::list_targets,
         api::ssh_routes::get_target,
         api::ssh_routes::create_target,
@@ -202,6 +202,10 @@ use utoipa::{Modify, OpenApi};
         api::ssh_routes::list_sessions,
         api::ssh_routes::open_session,
         api::ssh_routes::close_session,
+        // 运维终端：主机监控（内存 / 磁盘 / 系统 / 进程 + 趋势）
+        api::ssh_routes::get_monitor_overview,
+        api::ssh_routes::get_monitor_history,
+        api::ssh_routes::collect_monitor_now,
         // 大文件上传
         api::upload_routes::init_upload,
         api::upload_routes::start_upload,

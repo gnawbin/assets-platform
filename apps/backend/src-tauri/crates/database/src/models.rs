@@ -1418,6 +1418,43 @@ pub struct OpsSshSession {
     pub error: Option<String>, //失败原因（不含凭证）
 }
 
+/// SSH 主机监控历史采样实体
+/// 对应表：{schema}.ops_ssh_monitor_sample
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct OpsSshMonitorSample {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub target_id: i64, //软引用 ops_ssh_target.id
+    pub collected_at: Option<DateTime<Utc>>,
+    pub ok: i16,                  //1=采集成功 0=失败
+    pub error: Option<String>,    //失败原因（不含凭证）
+    pub hostname: Option<String>, //主机名
+    pub os_name: Option<String>,  //发行版名称
+    pub os_version: Option<String>,
+    pub kernel: Option<String>, //内核版本
+    pub arch: Option<String>,   //架构
+    pub uptime_secs: Option<i64>,
+    pub load1: Option<f32>,
+    pub load5: Option<f32>,
+    pub load15: Option<f32>,
+    pub mem_total_bytes: Option<i64>,
+    pub mem_used_bytes: Option<i64>,
+    pub mem_available_bytes: Option<i64>,
+    pub mem_used_percent: Option<f32>,
+    pub swap_total_bytes: Option<i64>,
+    pub swap_used_bytes: Option<i64>,
+    pub disk_total_bytes: Option<i64>,
+    pub disk_used_bytes: Option<i64>,
+    pub disk_used_percent: Option<f32>,
+    /// 各挂载点明细（JSON 数组字符串）
+    pub disk_mounts: Option<String>,
+    pub process_count: Option<i32>,
+    /// Top 进程明细（JSON 数组字符串）
+    pub top_processes: Option<String>,
+    pub latency_ms: Option<i32>,
+}
+
 /// 容器终端会话审计实体（Docker + K8s 共用）
 /// 对应表：{schema}.ops_terminal_session
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
