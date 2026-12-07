@@ -23,6 +23,9 @@ fn config_candidates() -> Vec<PathBuf> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // 必须在任何 TLS 使用之前安装进程级 rustls provider（reqwest / tonic / sqlx 共用）
+    utils::tls::install_rustls_crypto_provider();
+
     if let Err(e) = utils::logging::init_tracing() {
         eprintln!("日志系统初始化失败: {}", e);
     }
@@ -30,9 +33,6 @@ async fn main() -> anyhow::Result<()> {
     if let Err(e) = utils::logging::init_otel() {
         tracing::warn!("OpenTelemetry 初始化失败（不影响服务）: {}", e);
     }
-
-    // 文档解析子进程（与 server 一致：预览生成依赖它）
-    let _doc_parser = service::doc_parser::start_doc_parser();
 
     if let Err(e) = bootstrap::init_database_and_schema().await {
         tracing::error!("数据库初始化失败，网关终止: {:?}", e);

@@ -127,6 +127,21 @@ export const COMMAND_ROUTE_MAP: Record<string, RouteMapping> = {
     open_ssh_session: { method: 'POST', path: '/api/ops/ssh/sessions' },
     close_ssh_session: { method: 'DELETE', path: '/api/ops/ssh/sessions/{sessionId}' },
 
+    // SSH 主机监控（内存 / 磁盘 / 系统 / 进程 + 趋势）
+    get_ssh_monitor_overview: { method: 'GET', path: '/api/ops/ssh/targets/{id}/monitor' },
+    get_ssh_monitor_history: {
+        method: 'GET',
+        path: '/api/ops/ssh/targets/{id}/monitor/history',
+    },
+    collect_ssh_monitor_now: {
+        method: 'POST',
+        path: '/api/ops/ssh/targets/{id}/monitor/collect',
+    },
+    kill_ssh_process: {
+        method: 'POST',
+        path: '/api/ops/ssh/targets/{id}/processes/{pid}/kill',
+    },
+
     // ======================== 部门 ========================
     get_departments: { method: 'GET', path: '/api/departments' },
     insert_department: { method: 'POST', path: '/api/departments' },

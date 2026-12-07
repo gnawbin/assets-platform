@@ -22,6 +22,9 @@ use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use remote_shell::SshEvent;
+use service::ssh_monitor_service::{
+    self, SshKillResult, SshMonitorError, SshMonitorOverview, SshMonitorSamplePoint,
+};
 use service::ssh_service::{
     self, SshProbeInput, SshProbeView, SshSessionTicket, SshSessionView, SshTargetInput,
     SshTargetView,
@@ -83,6 +86,38 @@ fn map_service_error(err: String) -> ApiError {
     } else {
         ApiError::bad_request(err)
     }
+}
+
+/// 监控错误 → HTTP 错误
+fn map_monitor_error(err: SshMonitorError) -> ApiError {
+    match err.http_status() {
+        404 => ApiError::not_found(err.into_message()),
+        400 => ApiError::bad_request(err.into_message()),
+        504 => ApiError::new(504, err.into_message()),
+        _ => ApiError::internal_error(err.into_message()),
+    }
+}
+
+/// 历史趋势查询参数
+#[derive(Debug, Clone, Default, Deserialize, utoipa::IntoParams)]
+pub struct SshMonitorHistoryQuery {
+    /// 回看区间（分钟，缺省 60，最大 43200）
+    #[serde(default)]
+    pub minutes: Option<i64>,
+    /// 最大点数（缺省 500，最大 5000）
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+/// 远程 kill 进程请求体
+#[derive(Debug, Clone, Default, Deserialize, utoipa::ToSchema)]
+pub struct KillProcessRequest {
+    /// 信号：TERM（默认）/ KILL
+    #[serde(default)]
+    pub signal: Option<String>,
+    /// KILL 需 true 二次确认
+    #[serde(default)]
+    pub confirm: Option<bool>,
 }
 
 // ======================== 主机 CRUD ========================
@@ -335,6 +370,116 @@ pub async fn close_session(
         .await
         .map(|()| Json(ApiResponse::success_empty()))
         .map_err(map_service_error)
+}
+
+// ======================== 主机监控（内存 / 磁盘 / 系统 / 进程） ========================
+
+/// 实时监控快照（同时按最小间隔节流落库，供趋势）
+#[utoipa::path(
+    get,
+    path = "/api/ops/ssh/targets/{id}/monitor",
+    tag = "运维终端",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "主机 ID")),
+    responses(
+        (status = 200, description = "主机实时监控快照", body = ApiResponse<service::ssh_monitor_service::SshMonitorOverview>),
+        (status = 400, description = "配置 / 连接 / 认证失败", body = ApiError),
+        (status = 404, description = "主机不存在", body = ApiError),
+        (status = 504, description = "采集超时", body = ApiError),
+    )
+)]
+pub async fn get_monitor_overview(
+    Path(id): Path<String>,
+) -> Result<Json<ApiResponse<SshMonitorOverview>>, ApiError> {
+    let id = parse_id(&id)?;
+    ssh_monitor_service::collect_throttled(id)
+        .await
+        .map(|view| Json(ApiResponse::success(view)))
+        .map_err(map_monitor_error)
+}
+
+/// 历史采样趋势（按时间升序）
+#[utoipa::path(
+    get,
+    path = "/api/ops/ssh/targets/{id}/monitor/history",
+    tag = "运维终端",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "主机 ID"), SshMonitorHistoryQuery),
+    responses(
+        (status = 200, description = "历史采样点（时间升序）", body = ApiResponse<Vec<service::ssh_monitor_service::SshMonitorSamplePoint>>),
+        (status = 400, description = "参数错误", body = ApiError),
+        (status = 500, description = "服务端错误", body = ApiError),
+    )
+)]
+pub async fn get_monitor_history(
+    Path(id): Path<String>,
+    Query(query): Query<SshMonitorHistoryQuery>,
+) -> Result<Json<ApiResponse<Vec<SshMonitorSamplePoint>>>, ApiError> {
+    let id = parse_id(&id)?;
+    ssh_monitor_service::history(id, query.minutes, query.limit)
+        .await
+        .map(|points| Json(ApiResponse::success(points)))
+        .map_err(map_monitor_error)
+}
+
+/// 立即采集一次并落库
+#[utoipa::path(
+    post,
+    path = "/api/ops/ssh/targets/{id}/monitor/collect",
+    tag = "运维终端",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "主机 ID")),
+    responses(
+        (status = 200, description = "本次采集结果", body = ApiResponse<service::ssh_monitor_service::SshMonitorOverview>),
+        (status = 400, description = "配置 / 连接 / 认证失败", body = ApiError),
+        (status = 404, description = "主机不存在", body = ApiError),
+        (status = 504, description = "采集超时", body = ApiError),
+    )
+)]
+pub async fn collect_monitor_now(
+    Path(id): Path<String>,
+) -> Result<Json<ApiResponse<SshMonitorOverview>>, ApiError> {
+    let id = parse_id(&id)?;
+    ssh_monitor_service::collect_and_store(id)
+        .await
+        .map(|view| Json(ApiResponse::success(view)))
+        .map_err(map_monitor_error)
+}
+
+// ======================== 远程 kill 进程（写操作，默认关闭） ========================
+
+/// 结束主机上的指定进程（高危；需 ssh:process:kill + 环境开关）
+#[utoipa::path(
+    post,
+    path = "/api/ops/ssh/targets/{id}/processes/{pid}/kill",
+    tag = "运维终端",
+    security(("bearer_auth" = [])),
+    params(
+        ("id" = String, Path, description = "主机 ID"),
+        ("pid" = String, Path, description = "进程 PID"),
+    ),
+    request_body = KillProcessRequest,
+    responses(
+        (status = 200, description = "kill 结果", body = ApiResponse<service::ssh_monitor_service::SshKillResult>),
+        (status = 400, description = "未启用 / 受保护 / pid 非法 / 连接失败", body = ApiError),
+        (status = 404, description = "主机不存在", body = ApiError),
+        (status = 504, description = "执行超时", body = ApiError),
+    )
+)]
+pub async fn kill_process(
+    Path((id, pid)): Path<(String, String)>,
+    Json(request): Json<KillProcessRequest>,
+) -> Result<Json<ApiResponse<SshKillResult>>, ApiError> {
+    let target_id = parse_id(&id)?;
+    let pid = pid
+        .parse::<u32>()
+        .map_err(|_| ApiError::bad_request(format!("无效的 pid：{pid}")))?;
+    let signal = request.signal.unwrap_or_else(|| "TERM".to_string());
+    let confirm = request.confirm.unwrap_or(false);
+    ssh_monitor_service::kill_process(target_id, pid, &signal, confirm)
+        .await
+        .map(|result| Json(ApiResponse::success(result)))
+        .map_err(map_monitor_error)
 }
 
 // ======================== WebSocket ========================

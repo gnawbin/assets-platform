@@ -176,6 +176,9 @@ pub async fn start_http_server_with(
     // ===== SSH 会话空闲回收（方案 §4.3）：进程内只启动一次 =====
     service::ssh_service::spawn_idle_reaper();
 
+    // ===== SSH 主机监控后台采集（内存 / 磁盘 / 系统 / 进程 + 趋势落库）=====
+    service::ssh_monitor_service::spawn_monitor_worker();
+
     // ===== 容器终端会话空闲回收（仅 OPS_CONTAINER_EXEC_ENABLED=true 时生效）=====
     service::container_exec_service::spawn_idle_reaper();
 
@@ -809,6 +812,22 @@ fn create_router(pool: sqlx::PgPool) -> Router {
         .route(
             "/api/ops/ssh/targets/{id}/probe",
             post(ssh_routes::probe_target),
+        )
+        .route(
+            "/api/ops/ssh/targets/{id}/monitor",
+            get(ssh_routes::get_monitor_overview),
+        )
+        .route(
+            "/api/ops/ssh/targets/{id}/monitor/history",
+            get(ssh_routes::get_monitor_history),
+        )
+        .route(
+            "/api/ops/ssh/targets/{id}/monitor/collect",
+            post(ssh_routes::collect_monitor_now),
+        )
+        .route(
+            "/api/ops/ssh/targets/{id}/processes/{pid}/kill",
+            post(ssh_routes::kill_process),
         )
         .route("/api/ops/ssh/sessions", get(ssh_routes::list_sessions))
         .route(

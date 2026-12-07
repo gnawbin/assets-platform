@@ -178,6 +178,14 @@ fn tool_choice_to_wire(choice: &ToolChoice) -> serde_json::Value {
 use crate::wire::{ChatCompletionResponse, UsageBody};
 use llm::{ChatResponse, StopReason, Usage};
 
+/// 思维链兜底标注
+///
+/// 推理模型把思考过程放在 `reasoning_content`、正式回答放在 `content`。
+/// 当 `content` 为空（思考耗尽 `max_tokens`、只返回了思维链）时用思考过程兜底，
+/// 并明确标注来源，避免「空回答」一路透传成前端空白气泡。
+pub const REASONING_FALLBACK_NOTE: &str =
+    "（模型只返回了推理过程，未返回正式回答；以下内容为模型的思考过程，仅供参考）\n\n";
+
 /// 响应转换
 pub fn response_to_unified(response: ChatCompletionResponse) -> ChatResponse {
     let choice = response.choices.into_iter().next();
@@ -189,6 +197,11 @@ pub fn response_to_unified(response: ChatCompletionResponse) -> ChatResponse {
     let mut content = Vec::new();
     if let Some(message) = choice.and_then(|choice| choice.message) {
         push_text_parts(&mut content, message.content);
+        // 无正式正文且没有工具调用（工具调用响应本来就没有文字）→ 用思维链兜底，
+        // 否则 `ChatResponse::text()` 会是空串，上层会把「空回答」当成成功。
+        if content.is_empty() && message.tool_calls.is_empty() {
+            push_reasoning_fallback(&mut content, message.reasoning_content.as_deref());
+        }
         for call in message.tool_calls {
             let Some(function) = call.function else {
                 continue;
@@ -235,6 +248,20 @@ fn push_text_parts(content: &mut Vec<ContentPart>, raw: Option<serde_json::Value
         }
         _ => {}
     }
+}
+
+/// 思维链兜底：正文为空时把 `reasoning_content` 当作回答内容（带标注）
+fn push_reasoning_fallback(content: &mut Vec<ContentPart>, raw: Option<&str>) {
+    let Some(reasoning) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
+        return;
+    };
+    tracing::warn!(
+        chars = reasoning.chars().count(),
+        "模型未返回正文，仅返回思维链；已用思维链兜底（请检查 max_tokens 是否被思考过程耗尽）"
+    );
+    content.push(ContentPart::Text {
+        text: format!("{REASONING_FALLBACK_NOTE}{reasoning}"),
+    });
 }
 
 /// 工具参数 JSON 字符串 → `serde_json::Value`（非法 JSON 时保留原文，便于排查）
@@ -350,10 +377,7 @@ mod tests {
         let json = serde_json::to_value(&wire).unwrap();
         assert_eq!(json["tools"][0]["type"], "function");
         assert_eq!(json["tools"][0]["function"]["name"], "lookup_asset");
-        assert_eq!(
-            json["tools"][0]["function"]["description"],
-            "按 ID 查资产"
-        );
+        assert_eq!(json["tools"][0]["function"]["description"], "按 ID 查资产");
         assert_eq!(json["tool_choice"]["function"]["name"], "lookup_asset");
         assert_eq!(tool_choice_to_wire(&ToolChoice::Any), "required");
         assert_eq!(tool_choice_to_wire(&ToolChoice::Auto), "auto");
@@ -415,12 +439,68 @@ mod tests {
     fn invalid_tool_arguments_keep_raw_text() {
         assert_eq!(parse_arguments(Some("")), serde_json::json!({}));
         assert_eq!(parse_arguments(None), serde_json::json!({}));
-        assert_eq!(parse_arguments(Some("{\"a\":1}")), serde_json::json!({"a":1}));
+        assert_eq!(
+            parse_arguments(Some("{\"a\":1}")),
+            serde_json::json!({"a":1})
+        );
         assert_eq!(
             parse_arguments(Some("not-json")),
             serde_json::json!({ "raw": "not-json" })
         );
     }
+
+    #[test]
+    fn empty_content_falls_back_to_reasoning() {
+        // 推理模型耗尽 max_tokens：content=null，只有思维链
+        let raw = r#"{
+            "id": "chatcmpl-r1",
+            "model": "deepseek-reasoner",
+            "choices": [{
+                "message": { "role": "assistant", "content": null, "reasoning_content": "先看附件再作答" },
+                "finish_reason": "length"
+            }]
+        }"#;
+        let response = response_to_unified(serde_json::from_str(raw).unwrap());
+
+        assert_eq!(response.stop_reason, StopReason::MaxTokens);
+        assert_eq!(
+            response.text(),
+            format!("{REASONING_FALLBACK_NOTE}先看附件再作答")
+        );
+    }
+
+    #[test]
+    fn reasoning_is_ignored_when_content_present() {
+        let raw = r#"{
+            "id": "chatcmpl-r2",
+            "model": "qwen3-thinking",
+            "choices": [{
+                "message": { "content": "正式回答", "reasoning_content": "思考过程" },
+                "finish_reason": "stop"
+            }]
+        }"#;
+        let response = response_to_unified(serde_json::from_str(raw).unwrap());
+        assert_eq!(response.text(), "正式回答");
+    }
+
+    #[test]
+    fn tool_calls_never_use_reasoning_fallback() {
+        // 工具调用响应本来就没有正文，思维链不能污染它
+        let raw = r#"{
+            "id": "chatcmpl-r3",
+            "model": "m",
+            "choices": [{
+                "message": {
+                    "content": null,
+                    "reasoning_content": "我应该调用工具",
+                    "tool_calls": [{ "id": "call_1", "function": { "name": "lookup", "arguments": "{}" } }]
+                },
+                "finish_reason": "tool_calls"
+            }]
+        }"#;
+        let response = response_to_unified(serde_json::from_str(raw).unwrap());
+        assert_eq!(response.text(), "");
+        assert_eq!(response.stop_reason, StopReason::ToolUse);
+        assert_eq!(response.tool_uses().len(), 1);
+    }
 }
-
-

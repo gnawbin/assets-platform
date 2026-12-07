@@ -1,6 +1,6 @@
 //! PDF 解析
 //!
-//! 对齐 `apps/doc-parser/parsers/pdf_parser.py`：
+//! 输出形状（历史上对齐 `apps/doc-parser/parsers/pdf_parser.py`，该侧车已移除，形状冻结）：
 //! 1. 逐页提取文字并用 `\n` 拼接；
 //! 2. 去空白后不足 [`MIN_TEXT_LENGTH`] 个字符 → 视为扫描件，走 OCR 兜底；
 //! 3. `metadata.source_type` 取 `text` / `ocr`，OCR 也没识别出内容时回落 `text`。

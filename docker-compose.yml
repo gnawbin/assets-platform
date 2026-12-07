@@ -8,6 +8,12 @@ services:
     command: ["--config=/etc/otel-collector-config.yaml"]
     volumes:
       - ./otel-collector-config.yaml:/etc/otel-collector-config.yaml
+    environment:
+      # 追加允许跨域的前端来源（otel-collector-config.yaml 的 cors.allowed_origins）。
+      # 开发默认 `http://127.0.0.1:1480`（用 IP 打开 next dev 时 origin 与 localhost 不同）；
+      # 部署正式域名时覆盖，例如：
+      #   OTEL_CORS_EXTRA_ORIGINS=https://assets.example.com docker compose up -d otel-collector
+      OTEL_CORS_EXTRA_ORIGINS: ${OTEL_CORS_EXTRA_ORIGINS:-http://127.0.0.1:1480}
     ports:
       - "4317:4317"   # OTLP gRPC
       - "4318:4318"   # OTLP HTTP

@@ -184,7 +184,9 @@ export default function ConnectionFormFields({ value, onChange, providerOptions,
                 onChange={handleProviderChange} />
             <TextInput label="端点" disabled={isLocalSocket} value={value.endpoint}
                 placeholder={isLocalSocket ? "本机 socket（无需填写）" : "https://10.0.0.5:2376"}
-                description="可省略 scheme，按认证方式自动补 tcp:// 或 https://"
+                description={value.provider === "k8s"
+                    ? "可省略 scheme（默认补 https://）。127.0.0.1 / localhost 只在后端进程所在主机有效，且服务端证书 SAN 必须包含该地址"
+                    : "可省略 scheme，按认证方式自动补 tcp:// 或 https://"}
                 onChange={(event) => set({ endpoint: event.currentTarget.value })} />
             <Select label="认证方式" required allowDeselect={false} value={value.authType}
                 data={authOptions}

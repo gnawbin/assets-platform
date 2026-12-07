@@ -63,6 +63,8 @@ export interface OpsConnectionView {
     enabled: boolean;
     /** 是否允许容器终端（默认关闭） */
     exec_enabled: boolean;
+    /** 终端是否真正可用：连接级 `exec_enabled` 且服务端环境开关已开启（可选字段，兼容旧后端） */
+    exec_available?: boolean;
     tier: string;
     risk_hints: string[];
     last_collect_at: string | null;

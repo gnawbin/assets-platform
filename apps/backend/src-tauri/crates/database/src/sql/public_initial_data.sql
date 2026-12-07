@@ -3628,6 +3628,33 @@ SELECT 180, '终端接入(WS)', 63, NULL, NULL, NULL, 7, true, 'ops:terminal:exe
 WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 180);
 
 -- ==============================
+-- 11.3 运维终端：SSH 主机监控（内存 / 磁盘 / 系统 / 进程 + 趋势）
+-- 菜单 64 不承载 http 映射（避免与 SSH 主机列表 /api/ops/ssh/targets 冲突），
+-- 3 条监控接口由按钮 181-183 承载，且与 authz::ROUTE_PERMS 逐字一致。
+-- 必须位于「12. 默认角色菜单关联」之前，否则 role_id=1 不会自动获得菜单 64。
+-- ==============================
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 64, '主机监控', 7, '/ops/monitor', '/ops/monitor/page', 'IconActivity', 5, true, 'ssh:monitor:view', 2, false, NULL, NULL, NULL, 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 64);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 181, '查看监控', 64, NULL, NULL, NULL, 1, true, 'ssh:monitor:view', 3, true, 'get_ssh_monitor_overview', 'GET', '/api/ops/ssh/targets/{id}/monitor', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 181);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 182, '查看趋势', 64, NULL, NULL, NULL, 2, true, 'ssh:monitor:view', 3, true, 'get_ssh_monitor_history', 'GET', '/api/ops/ssh/targets/{id}/monitor/history', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 182);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 183, '立即采集', 64, NULL, NULL, NULL, 3, true, 'ssh:monitor:collect', 3, true, 'collect_ssh_monitor_now', 'POST', '/api/ops/ssh/targets/{id}/monitor/collect', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 183);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 184, '强制结束进程', 64, NULL, NULL, NULL, 4, true, 'ssh:process:kill', 3, true, 'kill_ssh_process', 'POST', '/api/ops/ssh/targets/{id}/processes/{pid}/kill', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 184);
+
+
+-- ==============================
 -- 12. 默认角色菜单关联（super_admin 角色 → 所有菜单）
 -- ==============================
 -- 必须放在**所有** sys_menu INSERT 之后执行，否则后续追加的菜单

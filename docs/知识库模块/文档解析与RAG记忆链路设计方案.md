@@ -1,5 +1,9 @@
 # 文档解析与 RAG 长期记忆链路设计方案
 
+> ⚠️ **已废弃（2026-12-03）**：`apps/doc-parser` 已从仓库移除，文档解析固定走进程内 Rust
+> `crates/parser`（PDF / Office / 纯文本）。本文仅作历史设计留档，文中提到的 Python 侧车、
+> `DOC_PARSER_*` 配置与 `DocParserClient` 均**不再存在**。
+
 > 核心思路：**FastAPI 只做解析，VLM 描述由 Rust 调用**。解析出的文本直接入库，使 LLM 具备对已上传文档的「长期记忆」能力。
 
 ---

@@ -1313,7 +1313,7 @@ curl -H "Authorization: Bearer $TOKEN" -X POST \
 |------|------|
 | `crates/llm` / `llm-openai` / `llm-anthropic` | 完全无关 |
 | `crates/vector*` | 完全无关 |
-| `crates/parser` / `apps/doc-parser` | 解析链路独立；沙箱不复用其侧车 |
+| `crates/parser` | 解析链路独立；沙箱不复用解析器 |
 | `crates/bootstrap` | `[sandbox]` 段由既有 `apply_table` 自动映射，无需改代码 |
 | `apps/web` | 第一波不加页面 |
 | `database` 表结构 | 除 `sys_menu` 权限点外不改业务表 |

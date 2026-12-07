@@ -18,8 +18,8 @@ use tracing::{debug, warn};
 
 use crate::error::SshError;
 use crate::spec::{
-    HostKeyInfo, PTY_TERM, SessionCmd, SshAuth, SshEvent, SshSession, SshTargetSpec,
-    fingerprint_matches,
+    ExecOutput, HostKeyInfo, MAX_EXEC_BYTES, PTY_TERM, SessionCmd, SshAuth, SshEvent, SshSession,
+    SshTargetSpec, fingerprint_matches,
 };
 
 /// keepalive 间隔（秒）：终端长时间空闲时保活，避免中间 NAT 静默断链
@@ -295,5 +295,62 @@ pub(crate) async fn open(
     Ok(SshSession::new(
         host_key, input_tx, event_rx, bytes_in, bytes_out,
     ))
+}
+
+/// 认证 + 非交互 `exec` 一条命令，收集 stdout / stderr / 退出码后断开
+///
+/// 与 [`open`] 的区别：不申请 PTY、不起交互 shell，命令结束即返回，专供只读采集。
+pub(crate) async fn exec(spec: &SshTargetSpec, command: &str) -> Result<ExecOutput, SshError> {
+    let Connection { mut handle, .. } = connect(spec).await?;
+    authenticate(&mut handle, spec).await?;
+
+    let mut channel = handle
+        .channel_open_session()
+        .await
+        .map_err(|error| SshError::Rejected(format!("打开会话通道失败：{error}")))?;
+    channel
+        .exec(true, command.as_bytes().to_vec())
+        .await
+        .map_err(|error| SshError::Rejected(format!("远端拒绝执行命令：{error}")))?;
+
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let mut exit_status = None;
+    let mut truncated = false;
+
+    loop {
+        match channel.wait().await {
+            Some(ChannelMsg::Data { data }) => {
+                stdout.extend_from_slice(&data);
+            }
+            Some(ChannelMsg::ExtendedData { data, ext }) => {
+                // ext == 1 为 stderr（SSH_EXTENDED_DATA_STDERR），其余扩展数据丢弃
+                if ext == 1 {
+                    stderr.extend_from_slice(&data);
+                }
+            }
+            Some(ChannelMsg::ExitStatus { exit_status: code }) => {
+                exit_status = Some(code);
+            }
+            // Eof / Close / 其余事件：继续读到 `None`
+            Some(_) => {}
+            None => break,
+        }
+        if stdout.len().saturating_add(stderr.len()) > MAX_EXEC_BYTES {
+            truncated = true;
+            break;
+        }
+    }
+
+    let _ = handle
+        .disconnect(Disconnect::ByApplication, "exec done", "en")
+        .await;
+
+    Ok(ExecOutput {
+        stdout,
+        stderr,
+        exit_status,
+        truncated,
+    })
 }
 

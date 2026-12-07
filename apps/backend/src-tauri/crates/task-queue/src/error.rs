@@ -40,16 +40,16 @@ impl TaskError {
         }
     }
 
-    /// 把 doc-parser / parser 返回的错误文本归类
+    /// 把进程内解析器（`crates/parser`）返回的错误文本归类
     ///
-    /// 这两个后端把「格式不支持」和「临时失败」都表达成 `String`，只能按关键字区分：
+    /// 解析器把「格式不支持」和「临时失败」都表达成 `String`，只能按关键字区分：
     /// 命中已知的确定性错误 → [`TaskError::Invalid`]（不重试）；其余一律按可重试处理，
     /// 宁可多重试几次（`max_attempts` 有上限），也不要把可恢复故障直接判死。
     pub fn from_parse_error(message: impl Into<String>) -> Self {
-        /// 已知的确定性错误片段（与 `crates/parser` / Python 侧车的文案对应）
+        /// 已知的确定性错误片段（与 `crates/parser` 的文案对应，见 `parser::parse_file_blocking`）
         const PERMANENT: [&str; 6] = [
             "不支持的文件类型",
-            "本地解析尚未支持",
+            "暂不支持",
             "文件不存在",
             "not supported",
             "invalid",
@@ -115,12 +115,14 @@ mod tests {
             TaskError::Invalid(_)
         ));
         assert!(matches!(
-            TaskError::from_parse_error("本地解析尚未支持 .mp4（video），请切换 remote 后端"),
+            TaskError::from_parse_error(
+                "暂不支持 .mp4（video）解析，请上传 PDF / Word / Excel 或文本文件"
+            ),
             TaskError::Invalid(_)
         ));
         assert!(
             matches!(
-                TaskError::from_parse_error("doc-parser 请求超时"),
+                TaskError::from_parse_error("解析服务请求超时"),
                 TaskError::Transient(_)
             ),
             "❌ 未知错误应按可重试处理"

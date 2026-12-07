@@ -164,6 +164,38 @@ impl FailureClass {
             Self::Config => "补全连接配置（端点、认证方式、证书路径）",
         }
     }
+
+    /// 结合端点与错误原文给出排查建议（在 [`Self::hint`] 之上补上下文）
+    ///
+    /// [`Self::hint`] 是稳定常量文案（落库 / 前端判定用它），本方法只用于**展示**：
+    /// 「回环地址」「证书 SAN 不含该地址」「CA 不受信」这三类问题无法用一句通用文案
+    /// 说清，而它们恰好是 TLS 探测失败最常见的原因（例如集群证书只签了
+    /// `kubernetes.default.svc` 与节点 IP，没有 `127.0.0.1`）。
+    #[must_use]
+    pub fn hint_for(self, endpoint_key: &str, detail: &str) -> String {
+        let loopback = crate::connector::is_loopback_endpoint(endpoint_key);
+        match self {
+            Self::Network if loopback => format!(
+                "{}；端点指向本机回环地址，只有采集进程所在主机（或已建立的隧道）能访问它",
+                self.hint()
+            ),
+            Self::Tls => {
+                let mut text = self.hint().to_string();
+                if loopback {
+                    text.push_str("；端点使用回环地址时，证书 SAN 必须包含 127.0.0.1 / localhost");
+                }
+                if looks_like_hostname_mismatch(detail) {
+                    text.push_str(
+                        "；证书链可信但主机名不匹配：改用证书 SAN 内的地址，或给 kubeconfig 加 tls-server-name",
+                    );
+                } else if looks_like_untrusted_ca(detail) {
+                    text.push_str("；CA 不受信：填入集群自签 CA 的 PEM，而不是系统根证书");
+                }
+                text
+            }
+            _ => self.hint().to_string(),
+        }
+    }
 }
 
 impl std::fmt::Display for FailureClass {
@@ -172,7 +204,7 @@ impl std::fmt::Display for FailureClass {
     }
 }
 
-/// 从连接错误原文里识别 DNS / 网络不可达
+/// 从连接错误原文里识别 DNS / TLS / 网络不可达
 fn classify_connect(message: &str) -> FailureClass {
     let lowered = message.to_ascii_lowercase();
     const DNS_MARKERS: [&str; 8] = [
@@ -188,10 +220,49 @@ fn classify_connect(message: &str) -> FailureClass {
     if DNS_MARKERS.iter().any(|marker| lowered.contains(marker)) {
         return FailureClass::Dns;
     }
+    // TLS 必须在「超时 / 网络」之前判定：rustls 的主机名不匹配、CA 不受信都发生在
+    // 握手阶段，而 hyper-util 会把它包成 `client error (Connect)`，一旦按网络处理
+    // 就会误导运维去查安全组。
+    if looks_like_tls(message) {
+        return FailureClass::Tls;
+    }
     if lowered.contains("timed out") || lowered.contains("timeout") {
         return FailureClass::Timeout;
     }
     FailureClass::Network
+}
+
+/// 文案是否指向 TLS 握手 / 证书校验失败
+fn looks_like_tls(message: &str) -> bool {
+    let lowered = message.to_ascii_lowercase();
+    const MARKERS: [&str; 8] = [
+        "invalid peer certificate",
+        "notvalidforname",
+        "not valid for name",
+        "unknownissuer",
+        "certificate is not valid for",
+        "x509",
+        "tls handshake",
+        "rustls",
+    ];
+    MARKERS.iter().any(|marker| lowered.contains(marker))
+}
+
+/// 证书链可信但主机名不匹配（rustls `NotValidForName` / Go `IP SANs`）
+fn looks_like_hostname_mismatch(message: &str) -> bool {
+    let lowered = message.to_ascii_lowercase();
+    lowered.contains("notvalidforname")
+        || lowered.contains("not valid for name")
+        || lowered.contains("ip sans")
+        || lowered.contains("cannot validate certificate for")
+}
+
+/// 证书链不受信（rustls `UnknownIssuer` / schannel `SEC_E_UNTRUSTED_ROOT`）
+fn looks_like_untrusted_ca(message: &str) -> bool {
+    let lowered = message.to_ascii_lowercase();
+    lowered.contains("unknownissuer")
+        || lowered.contains("unknown issuer")
+        || lowered.contains("untrusted")
 }
 
 /// 从 API 错误原文里识别版本不匹配
@@ -283,5 +354,44 @@ mod tests {
             assert!(!class.label().is_empty(), "{} 缺少中文标签", class.code());
             assert!(!class.hint().is_empty(), "{} 缺少排查建议", class.code());
         }
+    }
+
+    #[test]
+    fn tls_handshake_failures_are_not_reported_as_network() {
+        // 真实链路：kube::Error::Service → hyper_util "client error (Connect)" → rustls
+        for message in [
+            "ServiceError: client error (Connect)：invalid peer certificate: NotValidForName",
+            "invalid peer certificate: UnknownIssuer",
+            "x509: cannot validate certificate for 127.0.0.1 because it doesn't contain any IP SANs",
+        ] {
+            let err = OpsError::Connect(message.to_string());
+            assert_eq!(err.classify(), FailureClass::Tls, "{message}");
+            assert!(!err.is_retryable(), "TLS 失败重试无意义：{message}");
+        }
+    }
+
+    #[test]
+    fn loopback_endpoint_gets_extra_hint() {
+        let err = OpsError::Connect("tcp connect error: 由于目标计算机积极拒绝".to_string());
+        let loopback = err.classify().hint_for("https://127.0.0.1:6443/", "");
+        assert!(loopback.contains("回环"), "{loopback}");
+        let remote = err.classify().hint_for("https://10.0.0.10:6443", "");
+        assert!(!remote.contains("回环"), "{remote}");
+        assert_eq!(remote, err.classify().hint());
+    }
+
+    #[test]
+    fn tls_hint_distinguishes_san_mismatch_from_untrusted_ca() {
+        let san = FailureClass::Tls.hint_for(
+            "https://127.0.0.1:6443/",
+            "invalid peer certificate: NotValidForName",
+        );
+        assert!(san.contains("tls-server-name"), "{san}");
+        assert!(san.contains("SAN"), "{san}");
+
+        let ca = FailureClass::Tls
+            .hint_for("https://10.0.0.10:6443", "invalid peer certificate: UnknownIssuer");
+        assert!(ca.contains("自签 CA"), "{ca}");
+        assert!(!ca.contains("tls-server-name"), "{ca}");
     }
 }

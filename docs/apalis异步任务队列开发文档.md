@@ -17,13 +17,13 @@
 ### 1.1 要解决的问题
 
 资产平台里已经有一批「分钟级」任务被压在 HTTP 请求里执行。它们的共同特征是：耗时不
-可控、依赖外部进程（ffmpeg / ffprobe / Python 侧车）、失败后需要重试、且与客户端连接
+可控、依赖外部进程（ffmpeg / ffprobe）或本地模型推理、失败后需要重试、且与客户端连接
 生命周期强耦合：
 
 | 场景 | 典型耗时 | 现状代码 | 现状问题 |
 |---|---|---|---|
-| 视频解析（抽帧 → ASR → OCR → 汇总） | 1~20 分钟 | `service/src/doc_parser.rs` 内同步调用，`reqwest` 超时被放宽到 **600s**（第 73~80 行） | 网关/反代先超时；客户端断开后结果无人接收；实例重启即丢 |
-| 聊天附件解析（视频/音频/图片/文档） | 十秒~分钟级 | `service/src/conversation_service.rs:311-341`，请求内「下载 S3 → 解析 → 帧转 data URL」 | 一条消息最坏占用一个连接 10 分钟，且无法重试 |
+| 视频解析（抽帧 → ASR → OCR → 汇总） | 1~20 分钟 | 音视频解析尚未实现（Python 侧车已移除）：前端选文件即拦截，后端返回明确错误 | 一旦实现，`ffmpeg` + ASR 必然分钟级，不能留在请求内 |
+| 聊天附件解析（图片/文档） | 十秒~分钟级 | `service/src/conversation_service.rs:311-341`，请求内「下载 S3 → `parser::parse_file` 进程内解析 → 帧转 data URL」 | 一条消息最坏占用一个连接数分钟，且无法重试 |
 | 大文档解析 + 分块向量化 | 秒~分钟级 | `service/src/rag_service.rs:159` `chunk_and_vectorize` 在写入路径内串行 | 用户保存即阻塞；中途失败留下半截分片 |
 | 后台清理（OAuth / 会话 / 审计） | 秒级但需定时 | `api/src/lib.rs:944` `tokio::spawn` + `sleep`；网关侧靠 advisory lock 选主 | 重启丢任务、无重试、无进度、无重放 |
 
@@ -32,7 +32,7 @@
 满足**任意一条**即应走队列，而不是留在请求内：
 
 1. p95 耗时 > 3s，或耗时随文件大小线性增长且无上界；
-2. 需要拉起外部进程（ffmpeg / ffprobe / Python `apps/doc-parser`）或独占 CPU/GPU；
+2. 需要拉起外部进程（ffmpeg / ffprobe / 本地 ASR、OCR 模型）或独占 CPU/GPU；
 3. 失败后需要自动重试、断点续跑、或人工重放（例如 ASR 模型 OOM）；
 4. 需要跨实例分摊（多副本 gateway），或必须与请求生命周期解耦（客户端断连不影响结果）。
 
@@ -182,11 +182,11 @@ apalis-board = { version = "1.3.0", default-features = false, features = ["axum"
                 ▼                          ▼            │
       database::with_schema(task.tenant)                │
                 │                                       │
-      ┌─────────┴──────────┬──────────────┬────────────┴──────┐
-      ▼                    ▼              ▼                   ▼
-  storage::s3        parser::parse_file  DocParserClient   rag_service::chunk_and_vectorize
-  （下载 / 预签名）    （本地 PDF/Office） （Python 侧车：视频/ASR/OCR） （分块入库）
-      └────────────────────┴──────────────┴───────────────────┘
+      ┌─────────┴────────────────────┬───────────────────────────────┴────┐
+      ▼                              ▼                                    ▼
+  storage::s3                  parser::parse_file            rag_service::chunk_and_vectorize
+  （下载 / 预签名）              （进程内 Rust：PDF/Office/纯文本）  （分块入库）
+      └──────────────────────────────┴─────────────────────────────────────┘
                                     │
                           回写业务表 + 进度事件
 ```
@@ -660,14 +660,14 @@ tokio::spawn(async move {
 | 场景 | 做法 | 原因 |
 |---|---|---|
 | PDF / Office 解析 | 复用 `parser::parse_file`（内部已 `spawn_blocking`） | 不要在 async 上下文里直接做 CPU 密集解析 |
-| 视频抽帧 / ASR / OCR | `service::doc_parser::DocParserClient::parse_file`（Python 侧车 HTTP） | 侧车进程独立限流、独立崩溃域 |
+| 音视频抽帧 / ASR / OCR | ⏳ 当前未实现（Python 侧车已移除）；接入时在 `crates/parser` 内实现并复用本队列 | 模型 OOM 不应拖垮请求链路 |
 | ffmpeg 子进程 | 进程级 `Semaphore`（默认 1）限制并发 | 防止 N 个实例把机器打满内存 |
 | 大文件 | 只下载到任务私有临时目录（RAII 清理），完成后立即删除 | 磁盘水位可控 |
 
 ```rust
 // 任务体内务必整个包在 with_schema 里（见 §10.1）
 let text = database::with_schema(task.tenant.clone(), async {
-    let result = client.parse_file(&local_path, &task.options).await?;
+    let result = parser::parse_file(&local_path, parser::ParseOptions::from_json(&task.options)).await?;
     Ok::<_, TaskError>(result.raw_text)
 }).await?;
 ```
@@ -716,7 +716,7 @@ pub enum TaskError {
 | 重任务闸门 | 进程级 `Semaphore(1)`：音视频任务串行，压住 ffmpeg + 模型的内存峰值 |
 | 租户上下文 | 任务体 100% 包在 `database::with_schema(task.tenant, ..)`（§10.1 红线） |
 | 文件落地 | `s3://` 下载到任务私有 `TempDir`（`Drop` 递归删除）；`file://`/绝对路径仅桌面调试 |
-| 解析后端 | `service::doc_parser::DocParserClient`，`DOC_PARSER_BACKEND=local｜remote` 语义不变 |
+| 解析后端 | `parser::parse_file`（进程内 Rust，无外部服务、无 `DOC_PARSER_*` 开关） |
 | 向量化 | `skip_index=false` 时复用 `service::rag_service::RAGRetriever::chunk_and_vectorize` |
 | 结果落库 | `ParseResultSink` 钩子（默认 `LoggingSink` 只记日志，业务侧注入实现） |
 | 错误语义 | `Transient` → 可重试；`Invalid`/`Fatal` → `AbortError`（不重试） |
@@ -918,7 +918,7 @@ flow.validate()?;                                   // 图结构校验，失败�
 ```
 VideoState { task: ParseTask, local_path, text, chunks }   // 每一步都整体传递，tenant 跟着走
 step1 download  → set local_path
-step2 parse     → set text（内部 DocParserClient 已覆盖视频抽取）
+step2 parse     → set text（进程内 parser::parse_file；音视频尚未实现）
 step3 vectorize → 调 rag_service + ParseResultSink.on_parsed
 ```
 
@@ -1163,7 +1163,8 @@ pub async fn init_task_queue(pool: &sqlx::PgPool) -> anyhow::Result<()> {
 | `TASK_QUEUE_TASK_TIMEOUT_SECS` | 60~7200 | 1800 | 单任务超时（P4：待接 worker 超时 layer） |
 
 > 命名与语义沿用现有约定：全大写 + `_SECS` 后缀、非法值回落默认（参考
-> `service::doc_parser::parse_backend_value` 的容错写法）。
+> `crates/parser/src/options.rs` 的 `ParseOptions::from_json` 与
+> `crates/task-queue/src/config.rs` 的容错写法）。
 
 ### 17.2 上线顺序
 
@@ -1332,10 +1333,10 @@ apalis 是任务表 + 状态机 + 重试 + 看板。二者可共存：apalis 负
 重启即丢、无法跨实例分摊、没有进度与人工重放、重试/超时/限流都要自己写。自研一套的成本
 远高于接入 apalis 的改造成本。
 
-**Q3：解析为什么不用 Rust 一次性重写，还要 Python 侧车？**
-`crates/parser` 已覆盖 PDF/Office（`LOCAL_SUPPORTED_EXTS`），视频/音频/OCR 仍在
-`apps/doc-parser`。apalis 与「解析实现选型」正交：任务里调 `DocParserClient` 即可，
-将来 `parser` 补齐视频能力只换实现，不动队列。
+**Q3：解析为什么不用 Rust 一次性重写，还要 Python 侧车？**（历史问答，已过期）
+解析已全部收敛到 Rust：`crates/parser` 覆盖 PDF / Office / 纯文本，Python 侧车
+`apps/doc-parser` 已删除。音视频（ASR / 抽帧）目前未实现；将来补齐时在 `crates/parser`
+内实现即可——apalis 与「解析实现选型」正交，队列不用动。
 
 **Q4：任务参数里为什么一定要带 `tenant`？**
 见 §10.1，这是 worker 里唯一的租户上下文来源；缺了就会写错库。

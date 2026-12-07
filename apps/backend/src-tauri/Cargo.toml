@@ -53,6 +53,9 @@ parser = {path = "crates/parser"}
 # 远程终端传输：只放 SSH 协议与字节流（零 HTTP / 零数据库），
 # 会话编排、审计与 WebSocket 桥接在 service / api 层
 remote-shell = {path = "crates/remote-shell"}
+# 混合路由检索：纯逻辑（路由决策 / RRF 融合 / 通道端口 trait），零数据库、零 HTTP；
+# 向量与图谱的 IO 适配器在 service 侧实现，内核 trustgraph-lite 不被本 crate 依赖
+retrieval = {path = "crates/retrieval"}
 service = {path = "crates/service"}
 # 轻量级信任/知识图谱内核：纯内存、零 IO；service 负责从 knowledge_relation 构建图后传入
 trustgraph-lite = {path = "crates/trustgraph-lite"}
@@ -75,7 +78,7 @@ vector-pgvector = {path = "crates/vector-pgvector"}
 vector-redis = {path = "crates/vector-redis"}
 vfs = {path = "crates/vfs"}
 workflow = {path = "crates/workflow"}
-# 异步任务队列（apalis）：视频 / 音频 / 文档解析等耗时任务。
+# 异步任务队列（apalis）：大文档解析 / 批量向量化等耗时任务。
 # P0 只交付骨架与 docs/apalis异步任务队列开发文档.md，依赖在 P1 打开。
 task-queue = {path = "crates/task-queue"}
 
@@ -111,10 +114,13 @@ utoipa-swagger-ui = {version = "10.0.2", features = ["axum"]}
 # stream：SSE 流式对话需要 Response::bytes_stream()（llm-openai / llm-anthropic 共用）
 # query：cube sandbox 的 /sandboxes?metadata=..&state=..&limit=.. 等查询参数需要
 #        RequestBuilder::query（reqwest 0.13 起该方法在 "query" feature 之后）
+# rustls-no-provider：不要用 "rustls"——该 feature 会额外启用 `rustls/aws-lc-rs`，
+#        与工作区固定的 ring 形成双 provider，rustls 无法自动判定，首次构造 Client 必 panic。
+#        TLS provider 由各入口显式安装的 ring 提供（utils::tls::install_rustls_crypto_provider）。
 reqwest = {version = "0.13.5", default-features = false, features = [
   "json",
   "query",
-  "rustls",
+  "rustls-no-provider",
   "stream",
 ]}
 rust_decimal = "1.43.0"
@@ -155,8 +161,10 @@ redis = {version = "1.8.2", default-features = false, features = [
   "tokio-rustls-comp",
   "tls-rustls-webpki-roots",
 ]}
-# rustls 的 CryptoProvider 全仓统一为 ring（与 kube / bollard / sqlx 同源）；
-# 显式声明可避免 "no process-level CryptoProvider" 运行时恐慌。
+# rustls 的 CryptoProvider 全仓统一为 ring（与 kube / bollard / sqlx / tonic / aws-smithy 同源）。
+# 注意：feature 统一 ≠ 进程内已安装——各二进制入口必须调用
+# `utils::tls::install_rustls_crypto_provider()`（agent-runner 直接调 rustls），
+# 否则一旦有依赖（如 reqwest 的 "rustls" feature）引入 aws-lc-rs，rustls 就无法自动判定。
 rustls = {version = "0.23", default-features = false, features = [
   "ring",
   "std",
@@ -183,7 +191,13 @@ aes-gcm = "0.11.1"
 argon2 = "0.6.0"
 base64 = "0.23.1"
 getrandom = {version = "0.4.3", features = ["std"]}
-jsonwebtoken = {version = "12.0.0", default-features = false, features = ["aws_lc_rs"]}
+# JWT：使用纯 Rust 的 rust_crypto 后端（项目只用 HS256 / from_secret）。
+# 不用 aws_lc_rs：aws-lc-sys 依赖系统 NASM/CMake，换机器或 CI 会直接构建失败，
+# 且它是本仓库除 rustls 之外唯一残留的 aws-lc-rs 来源。
+jsonwebtoken = {version = "12.0.0", default-features = false, features = [
+  "rust_crypto",
+  "use_pem",
+]}
 rand = {version = "^0.10", features = ["std_rng"]}
 sha2 = "0.11.1"
 uuid = {version = "1.29.3", features = ["v4"]}

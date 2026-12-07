@@ -3,15 +3,15 @@
 //! 提供多轮对话的创建、消息发送、历史获取等能力。
 //! 集成 RAG 检索 + LLM 生成。
 
+use crate::llm_gateway_service::LLMRouter;
+use crate::rag_service::RAGRetriever;
 use database;
 use database::models::{
     ChatMessage, ChunkResult, ContentPart, Conversation, ImageUrl, LLMChatRequest, Message,
     RetrieveParams,
 };
-use crate::llm_gateway_service::LLMRouter;
-use crate::rag_service::RAGRetriever;
 use tokio::sync::mpsc;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 /// 对话响应
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -70,6 +70,31 @@ const MAX_IMAGES_PER_MESSAGE: usize = 5;
 const MAX_VIDEO_FRAMES: usize = 6;
 /// 图片 data URL 长度上限（约 10MB 原始图的 base64）
 const MAX_IMAGE_DATA_URL_LEN: usize = 14 * 1024 * 1024;
+
+// ======================== 回答质量保护配置 ========================
+
+/// 单次回答的输出 token 上限（默认值）
+///
+/// 2048 对推理型模型（`deepseek-reasoner` / `qwen3-*-thinking` / `glm-4.5+` 等）偏小：
+/// 思考过程会把额度吃光，`content` 变成空串 → 前端只剩空白气泡。
+/// 可用环境变量 [`ENV_MAX_OUTPUT_TOKENS`] 覆盖。
+const DEFAULT_MAX_OUTPUT_TOKENS: i32 = 8192;
+/// 输出上限的环境变量名
+const ENV_MAX_OUTPUT_TOKENS: &str = "CHAT_MAX_OUTPUT_TOKENS";
+
+/// 单个附件拼进 Prompt 的正文字符上限（默认值）
+///
+/// 超长正文会挤爆模型上下文（provider 直接 400）或把输出额度压没，
+/// 因此截断并显式标注。可用环境变量 [`ENV_MAX_ATTACH_TEXT_CHARS`] 覆盖。
+const DEFAULT_MAX_ATTACH_TEXT_CHARS: usize = 20_000;
+/// 附件正文上限的环境变量名
+const ENV_MAX_ATTACH_TEXT_CHARS: &str = "CHAT_ATTACH_MAX_CHARS";
+
+/// 正整数解析：缺失 / 非法 / 非正 → `None`（由调用方回落默认值）
+fn parse_positive_number(raw: Option<&str>) -> Option<u64> {
+    let value = raw?.trim().parse::<u64>().ok()?;
+    (value > 0).then_some(value)
+}
 
 /// 会话不可访问的统一错误文案
 ///
@@ -167,6 +192,64 @@ impl ConversationService {
         answer
     }
 
+    /// 输出 token 上限：`CHAT_MAX_OUTPUT_TOKENS` 覆盖，缺失 / 非法回落默认
+    fn max_output_tokens() -> i32 {
+        parse_positive_number(std::env::var(ENV_MAX_OUTPUT_TOKENS).ok().as_deref())
+            .and_then(|value| i32::try_from(value).ok())
+            .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS)
+    }
+
+    /// 附件正文上限：`CHAT_ATTACH_MAX_CHARS` 覆盖，缺失 / 非法回落默认
+    fn max_attach_text_chars() -> usize {
+        parse_positive_number(std::env::var(ENV_MAX_ATTACH_TEXT_CHARS).ok().as_deref())
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(DEFAULT_MAX_ATTACH_TEXT_CHARS)
+    }
+
+    /// 附件正文截断（超出上限时保留前 `limit` 字并显式标注）
+    ///
+    /// 整段正文无上限地拼进 Prompt 是最常见的「解析成功但没回答」诱因：
+    /// 上下文超长会被 provider 拒绝，输出额度被挤占则模型只返回思维链。
+    fn truncate_attach_text(text: &str, limit: usize) -> String {
+        let text = text.trim();
+        let total = text.chars().count();
+        if total <= limit {
+            return text.to_string();
+        }
+        let head: String = text.chars().take(limit).collect();
+        format!("{head}\n…（附件正文过长，已截断：共 {total} 字，仅前 {limit} 字参与回答）")
+    }
+
+    /// 保证回答非空（空回答会被前端渲染成空白气泡）
+    ///
+    /// LLM 返回空串（典型：推理模型的输出被 `max_tokens` 截断）时降级为
+    /// 「知识库检索结果 + 已解析的附件正文」，并标注原因，
+    /// 让用户至少能看到可用的内容，而不是一片空白。
+    fn ensure_answer(
+        question: &str,
+        answer: String,
+        chunks: &[ChunkResult],
+        attach_text: &str,
+    ) -> String {
+        if !answer.trim().is_empty() {
+            return answer;
+        }
+
+        warn!(
+            chunks = chunks.len(),
+            attach_chars = attach_text.chars().count(),
+            "LLM 返回空回答，降级为「知识库检索结果 + 附件正文」"
+        );
+        let mut fallback = format!(
+            "（模型未返回内容，以下为知识库检索结果）\n\n{}",
+            Self::build_rag_answer(question, chunks)
+        );
+        if !attach_text.trim().is_empty() {
+            fallback = format!("{}\n\n【附件内容】\n{}", fallback, attach_text.trim());
+        }
+        fallback
+    }
+
     /// 调用 LLM 生成回答
     async fn generate_answer_with_llm(
         router: &LLMRouter,
@@ -190,7 +273,7 @@ impl ConversationService {
             ],
             model: model_name, // 用户选择的模型名，None 则由 Router 默认
             temperature: Some(0.7),
-            max_tokens: Some(2048),
+            max_tokens: Some(Self::max_output_tokens()),
             stream: Some(false),
             user_id: None,
             conv_id: None,
@@ -235,7 +318,7 @@ impl ConversationService {
             // 多模态必须使用 vision 模型，忽略用户选的 chat 模型名（由 Router 选 vision 模型）
             model: None,
             temperature: Some(0.7),
-            max_tokens: Some(2048),
+            max_tokens: Some(Self::max_output_tokens()),
             stream: Some(false),
             user_id: None,
             conv_id: None,
@@ -269,8 +352,8 @@ impl ConversationService {
     fn file_to_data_url(path: &str) -> Result<String, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("读取文件失败 {}: {}", path, e))?;
         let mime = Self::mime_from_extension(path);
-        use base64::engine::general_purpose::STANDARD as B64_STANDARD;
         use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD as B64_STANDARD;
         Ok(format!(
             "data:{};base64,{}",
             mime,
@@ -283,8 +366,8 @@ impl ConversationService {
     /// 上传完成返回的 file_url = `{public_base_url}/{object_key}`，
     /// public_base_url = `{endpoint}/{bucket}`。
     fn parse_s3_url(url: &str) -> Result<(String, String), String> {
-        let config = storage::s3::S3Config::from_env()
-            .map_err(|e| format!("读取 S3 配置失败: {}", e))?;
+        let config =
+            storage::s3::S3Config::from_env().map_err(|e| format!("读取 S3 配置失败: {}", e))?;
         let prefix = format!("{}/", config.public_base_url.trim_end_matches('/'));
         if let Some(key) = url.strip_prefix(&prefix) {
             if !key.is_empty() {
@@ -304,7 +387,7 @@ impl ConversationService {
         Err(format!("无法从 URL 提取 S3 对象键: {}", url))
     }
 
-    /// 从 S3 下载附件并调用 doc-parser 解析
+    /// 从 S3 下载附件并调用进程内解析器（`crates/parser`）
     ///
     /// 返回 (解析文本, 关键帧 base64 data URL 列表)。临时目录在此函数内 RAII 清理，
     /// 因此图片在返回前已转成 data URL，不依赖临时路径。
@@ -320,14 +403,11 @@ impl ConversationService {
             .await
             .map_err(|e| format!("从 S3 下载附件失败: {}", e))?;
 
-        // 聊天场景仅解析，不向量化入库
-        let client = crate::doc_parser::DocParserClient::new();
-        let options = serde_json::json!({
+        // 聊天场景仅解析，不向量化入库；固定走进程内 Rust（crates/parser）
+        let options = parser::ParseOptions::from_json(&serde_json::json!({
             "skip_index": true,
-        });
-        let result = client
-            .parse_file(local_path.to_str().unwrap_or(""), &options)
-            .await?;
+        }));
+        let result = parser::parse_file(&local_path, options).await?;
 
         // 在临时目录存活期间把关键帧转成 data URL
         let mut frame_data_urls = Vec::new();
@@ -359,6 +439,7 @@ impl ConversationService {
         let mut content_parts: Vec<ContentPart> = Vec::new();
         let mut meta_attachments: Vec<serde_json::Value> = Vec::new();
         let mut image_count = 0usize;
+        let attach_text_limit = Self::max_attach_text_chars();
 
         for att in attachments {
             match att.r#type.as_str() {
@@ -390,30 +471,60 @@ impl ConversationService {
                         "mime": att.mime,
                     }));
                 }
-                "video" | "audio" | "document" => {
+                "video" | "audio" => {
+                    let kind = if att.r#type == "video" {
+                        "视频"
+                    } else {
+                        "音频"
+                    };
+                    return Err(format!(
+                        "暂不支持{kind}附件解析：{}。请上传 PDF / Word / Excel / 文本文件，或直接发送图片",
+                        att.name
+                    ));
+                }
+                "document" => {
                     let url = att
                         .url
                         .clone()
                         .ok_or_else(|| format!("附件 {} 缺少 url", att.name))?;
-                    let (raw_text, frame_data_urls) = Self::parse_uploaded_file(&url).await?;
 
-                    if !raw_text.trim().is_empty() {
-                        text_context.push_str(&format!(
-                            "\n\n【附件：{}】\n{}",
-                            att.name,
-                            raw_text.trim()
-                        ));
-                    }
-                    // 视频关键帧 → 图片内容块（复用图片数量限制）
-                    for data_url in frame_data_urls {
-                        image_count += 1;
-                        if image_count > MAX_IMAGES_PER_MESSAGE {
-                            break;
+                    // 单个附件解析失败不阻断整条消息：把失败原因写进上下文，
+                    // 用户仍然能拿到回答。否则整个请求会 500，前端还会把用户消息回滚掉，
+                    // 表现就是「上传后没有任何回答」。
+                    match Self::parse_uploaded_file(&url).await {
+                        Ok((raw_text, frame_data_urls)) => {
+                            let text = Self::truncate_attach_text(&raw_text, attach_text_limit);
+                            if !text.is_empty() {
+                                text_context
+                                    .push_str(&format!("\n\n【附件：{}】\n{}", att.name, text));
+                            }
+                            info!(
+                                attachment = %att.name,
+                                parsed_chars = raw_text.chars().count(),
+                                used_chars = text.chars().count(),
+                                frames = frame_data_urls.len(),
+                                "附件解析完成"
+                            );
+
+                            // 视频关键帧 → 图片内容块（复用图片数量限制）
+                            for data_url in frame_data_urls {
+                                image_count += 1;
+                                if image_count > MAX_IMAGES_PER_MESSAGE {
+                                    break;
+                                }
+                                content_parts.push(ContentPart::Image {
+                                    r#type: "image_url".to_string(),
+                                    image_url: ImageUrl { url: data_url },
+                                });
+                            }
                         }
-                        content_parts.push(ContentPart::Image {
-                            r#type: "image_url".to_string(),
-                            image_url: ImageUrl { url: data_url },
-                        });
+                        Err(e) => {
+                            error!(attachment = %att.name, "附件解析失败：{}", e);
+                            text_context.push_str(&format!(
+                                "\n\n【附件：{}（解析失败：{}）】",
+                                att.name, e
+                            ));
+                        }
                     }
 
                     meta_attachments.push(serde_json::json!({
@@ -446,6 +557,7 @@ impl ConversationService {
             max_tokens: 2000,
             okf_type_filter: None,
             min_similarity: 0.0,
+            ..RetrieveParams::default()
         };
         let chunks = RAGRetriever::retrieve(&params).await?;
 
@@ -467,7 +579,7 @@ impl ConversationService {
         )
         .await
         {
-            Ok(content) => content,
+            Ok(content) => Self::ensure_answer(question, content, &chunks, ""),
             Err(e) => {
                 error!("LLM 调用失败，降级到 RAG 拼接模式: {}", e);
                 Self::build_rag_answer(question, &chunks)
@@ -500,6 +612,7 @@ impl ConversationService {
             max_tokens: 2000,
             okf_type_filter: None,
             min_similarity: 0.0,
+            ..RetrieveParams::default()
         };
         let chunks = RAGRetriever::retrieve(&params).await?;
         let cited_ids: Vec<i64> = chunks.iter().map(|c| c.asset_id).collect();
@@ -527,7 +640,7 @@ impl ConversationService {
             )
             .await
             {
-                Ok(content) => content,
+                Ok(content) => Self::ensure_answer(question, content, &chunks, &attach_text),
                 Err(e) => {
                     error!("视觉 LLM 调用失败，降级到 RAG 拼接模式: {}", e);
                     let mut fallback = Self::build_rag_answer(question, &chunks);
@@ -547,10 +660,15 @@ impl ConversationService {
             )
             .await
             {
-                Ok(content) => content,
+                Ok(content) => Self::ensure_answer(question, content, &chunks, &attach_text),
                 Err(e) => {
                     error!("LLM 调用失败，降级到 RAG 拼接模式: {}", e);
-                    Self::build_rag_answer(question, &chunks)
+                    // 降级也要带上已解析的附件正文，否则附件等于白传
+                    let mut fallback = Self::build_rag_answer(question, &chunks);
+                    if !attach_text.is_empty() {
+                        fallback = format!("{}\n\n【附件内容】\n{}", fallback, attach_text);
+                    }
+                    fallback
                 }
             }
         };
@@ -581,16 +699,15 @@ impl ConversationService {
         Self::insert_message(conv.id, "user", question, None, user_meta.as_deref(), 0, 0).await?;
 
         // 3. RAG + 附件 + LLM
-        let (answer, cited_ids, meta_attachments) =
-            Self::retrieve_and_answer_with_attachments(
-                question,
-                bind_tree_node_id,
-                router,
-                provider_id,
-                model_name,
-                attachments,
-            )
-            .await?;
+        let (answer, cited_ids, meta_attachments) = Self::retrieve_and_answer_with_attachments(
+            question,
+            bind_tree_node_id,
+            router,
+            provider_id,
+            model_name,
+            attachments,
+        )
+        .await?;
 
         // 4. 引用信息
         let cited_assets = Self::get_cited_asset_info(&cited_ids).await?;
@@ -658,16 +775,15 @@ impl ConversationService {
 
         // RAG + 附件 + LLM
         let bind_tree_node_id = conv.bind_knowledge_tree_id;
-        let (answer, cited_ids, _meta_attachments) =
-            Self::retrieve_and_answer_with_attachments(
-                question,
-                bind_tree_node_id,
-                router,
-                provider_id,
-                model_name,
-                attachments,
-            )
-            .await?;
+        let (answer, cited_ids, _meta_attachments) = Self::retrieve_and_answer_with_attachments(
+            question,
+            bind_tree_node_id,
+            router,
+            provider_id,
+            model_name,
+            attachments,
+        )
+        .await?;
 
         let cited_assets = Self::get_cited_asset_info(&cited_ids).await?;
 
@@ -1187,7 +1303,11 @@ impl ConversationService {
         use futures::StreamExt;
 
         let multimodal = content_parts.filter(|parts| !parts.is_empty());
-        let model_type = if multimodal.is_some() { "vision" } else { "chat" };
+        let model_type = if multimodal.is_some() {
+            "vision"
+        } else {
+            "chat"
+        };
 
         let request = LLMChatRequest {
             messages: vec![
@@ -1204,7 +1324,7 @@ impl ConversationService {
             ],
             model: None,
             temperature: Some(0.7),
-            max_tokens: Some(2048),
+            max_tokens: Some(Self::max_output_tokens()),
             stream: Some(true),
             user_id: None,
             conv_id: None,
@@ -1242,6 +1362,14 @@ impl ConversationService {
             }
         }
 
+        // 推理模型可能只推思维链、正文为空；也可能是 max_tokens 被截断。
+        // 这里必须判失败，让调用方降级成可读答案，而不是往前端推一个空白回答。
+        if answer.trim().is_empty() {
+            return Err(
+                "模型未返回正文内容（可能只返回了思维链，或输出被 max_tokens 截断）".to_string(),
+            );
+        }
+
         Ok((answer, usage))
     }
 
@@ -1260,6 +1388,7 @@ impl ConversationService {
             max_tokens: 2000,
             okf_type_filter: None,
             min_similarity: 0.0,
+            ..RetrieveParams::default()
         };
         let chunks = RAGRetriever::retrieve(&params).await?;
         let cited_ids: Vec<i64> = chunks.iter().map(|chunk| chunk.asset_id).collect();
@@ -1441,6 +1570,7 @@ impl ConversationService {
             max_tokens: 2000,
             okf_type_filter: None,
             min_similarity: 0.0,
+            ..RetrieveParams::default()
         };
         let chunks = RAGRetriever::retrieve(&params).await?;
         let cited_ids: Vec<i64> = chunks.iter().map(|chunk| chunk.asset_id).collect();
@@ -1640,7 +1770,6 @@ impl ConversationService {
             usage,
         })
     }
-
 }
 
 #[cfg(test)]
@@ -1685,3 +1814,81 @@ mod ownership_tests {
     }
 }
 
+#[cfg(test)]
+mod answer_guard_tests {
+    use super::*;
+
+    fn chunk(title: &str, text: &str) -> ChunkResult {
+        ChunkResult {
+            chunk_id: 1,
+            chunk_text: text.to_string(),
+            chunk_index: 0,
+            title: title.to_string(),
+            okf_type: "fact".to_string(),
+            asset_id: 9,
+            similarity: 0.8,
+            token_count: 10,
+        }
+    }
+
+    #[test]
+    fn positive_number_parsing_falls_back_on_invalid_values() {
+        assert_eq!(parse_positive_number(Some("1024")), Some(1024));
+        assert_eq!(parse_positive_number(Some("  2048 ")), Some(2048));
+        // 0 / 负数 / 非数字 / 缺失 都必须回落默认值，避免配置写错把上限配成 0
+        assert_eq!(parse_positive_number(Some("0")), None);
+        assert_eq!(parse_positive_number(Some("-5")), None);
+        assert_eq!(parse_positive_number(Some("8k")), None);
+        assert_eq!(parse_positive_number(Some("")), None);
+        assert_eq!(parse_positive_number(None), None);
+    }
+
+    #[test]
+    fn short_attach_text_is_kept_verbatim() {
+        let text = ConversationService::truncate_attach_text("  合同正文  ", 100);
+        assert_eq!(text, "合同正文");
+    }
+
+    #[test]
+    fn long_attach_text_is_truncated_with_note() {
+        let raw = "字".repeat(120);
+        let text = ConversationService::truncate_attach_text(&raw, 100);
+        assert!(text.starts_with(&"字".repeat(100)));
+        assert!(text.contains("已截断"), "{text}");
+        assert!(text.contains("120"), "应告知原始长度：{text}");
+    }
+
+    #[test]
+    fn non_empty_answer_is_returned_untouched() {
+        let answer = ConversationService::ensure_answer(
+            "问题",
+            "模型给的回答".to_string(),
+            &[chunk("资产A", "知识库内容")],
+            "【附件】附件正文",
+        );
+        assert_eq!(answer, "模型给的回答");
+    }
+
+    #[test]
+    fn empty_answer_falls_back_to_rag_and_attachment() {
+        // 空白气泡的真实来源：LLM 返回空串。必须变成可读内容。
+        let answer = ConversationService::ensure_answer(
+            "问题",
+            "   ".to_string(),
+            &[chunk("资产A", "知识库内容")],
+            "【附件：a.pdf】\n附件正文",
+        );
+
+        assert!(answer.contains("模型未返回内容"), "{answer}");
+        assert!(answer.contains("知识库内容"), "应带上检索结果：{answer}");
+        assert!(answer.contains("附件正文"), "应带上附件正文：{answer}");
+    }
+
+    #[test]
+    fn empty_answer_without_context_still_explains_the_failure() {
+        let answer = ConversationService::ensure_answer("问题", String::new(), &[], "");
+        assert!(!answer.trim().is_empty(), "回答永远不能为空");
+        assert!(answer.contains("模型未返回内容"), "{answer}");
+        assert!(answer.contains("未找到相关的知识内容"), "{answer}");
+    }
+}

@@ -128,6 +128,8 @@ pub const SERVICE_FORBIDDEN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/ops/ssh/sessions"),
     ("DELETE", "/api/ops/ssh/sessions/{sessionId}"),
     ("GET", "/api/ops/ssh/sessions/{sessionId}/ws"),
+    // 远程 kill 进程：高危写操作，服务身份（API Key）一律禁止
+    ("POST", "/api/ops/ssh/targets/{id}/processes/{pid}/kill"),
 ];
 
 
@@ -403,6 +405,22 @@ pub const ROUTE_PERMS: &[(&str, &str, &str)] = &[
     ("PUT", "/api/ops/ssh/targets/{id}", "ssh:target:update"),
     ("DELETE", "/api/ops/ssh/targets/{id}", "ssh:target:delete"),
     ("POST", "/api/ops/ssh/targets/{id}/probe", "ssh:target:test"),
+    ("GET", "/api/ops/ssh/targets/{id}/monitor", "ssh:monitor:view"),
+    (
+        "GET",
+        "/api/ops/ssh/targets/{id}/monitor/history",
+        "ssh:monitor:view",
+    ),
+    (
+        "POST",
+        "/api/ops/ssh/targets/{id}/monitor/collect",
+        "ssh:monitor:collect",
+    ),
+    (
+        "POST",
+        "/api/ops/ssh/targets/{id}/processes/{pid}/kill",
+        "ssh:process:kill",
+    ),
     ("GET", "/api/ops/ssh/sessions", "ssh:session:list"),
     ("POST", "/api/ops/ssh/sessions", "ssh:session:open"),
     ("DELETE", "/api/ops/ssh/sessions/{sessionId}", "ssh:session:close"),

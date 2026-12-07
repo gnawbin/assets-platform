@@ -1,5 +1,9 @@
 # FastAPI 文档解析服务设计方案
 
+> ⚠️ **已废弃（2026-12-03）**：`apps/doc-parser` 已从仓库移除，文档解析固定走进程内 Rust
+> `crates/parser`（PDF / Office / 纯文本）。本文仅作历史设计留档，文中提到的 Python 侧车、
+> `DOC_PARSER_*` 配置与 `DocParserClient` 均**不再存在**。
+
 > 一个专注于「非文本 → 纯文本」转换的轻量解析引擎，通过 HTTP API 为 Tauri/Rust 后端提供文档解析能力。
 
 ---

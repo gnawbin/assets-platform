@@ -415,7 +415,7 @@ fn decrypt_secret(row: &OpsSshTarget) -> Result<SshSecret, String> {
 }
 
 /// 行 → 传输层认证材料
-fn auth_from_row(row: &OpsSshTarget) -> Result<SshAuth, String> {
+pub(crate) fn auth_from_row(row: &OpsSshTarget) -> Result<SshAuth, String> {
     let secret = decrypt_secret(row)?;
     match row.auth_type.as_str() {
         "password" => secret
@@ -439,7 +439,7 @@ fn auth_from_row(row: &OpsSshTarget) -> Result<SshAuth, String> {
 ///
 /// `verify_host_key` 为 `true` 时把已固定指纹交给传输层严格比对；
 /// 为 `false` 时只观察指纹（扫描 / 首次纳管）。
-fn spec_from_row(
+pub(crate) fn spec_from_row(
     row: &OpsSshTarget,
     auth: SshAuth,
     verify_host_key: bool,
@@ -515,7 +515,7 @@ fn write_pool() -> Result<sqlx::PgPool, String> {
 }
 
 /// 读取单台主机（软删视为不存在）
-async fn load_target_row(id: i64) -> Result<OpsSshTarget, String> {
+pub(crate) async fn load_target_row(id: i64) -> Result<OpsSshTarget, String> {
     let pool = write_pool()?;
     let p = database::schema_prefix();
     let sql = format!("SELECT {TARGET_COLUMNS} FROM {p}ops_ssh_target WHERE id = $1 AND deleted = 0");

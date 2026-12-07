@@ -30,8 +30,12 @@
 //!
 //! # 加密 provider
 //! `rustls` 的 `CryptoProvider` 全仓统一为 `ring`（kube 的 `ring` feature 与 bollard
-//! `ssl` 内部一致），因此调用方无需在启动时 `install_default`；若将来引入其他
-//! provider，务必在应用启动处显式安装，避免 "no process-level `CryptoProvider`" 恐慌。
+//! `ssl` 内部一致）。**但 feature 统一不等于进程内已安装**：各二进制入口
+//! （`assets-server` / `assets-gateway` / 桌面 `run()` / `agent-runner`）都必须在
+//! 任何 TLS 使用之前调用 `utils::tls::install_rustls_crypto_provider()`
+//! （`agent-runner` 直接调 `rustls`）。否则一旦依赖图里出现 `rustls/aws-lc-rs`，
+//! 首次构造 TLS 客户端就会因
+//! "Could not automatically determine the process-level CryptoProvider" 而 panic。
 //!
 //! # 安全约定
 //! 连接凭证（Token、客户端证书、kubeconfig）只在本 crate 内使用，既不 `Debug`

@@ -13,6 +13,8 @@ workspace = true
 agent-core.workspace = true
 llm.workspace = true
 llm-openai.workspace = true
+# TLS provider：沙箱侧刻意不依赖 utils（会带入 OTEL 等重依赖），main 里直接安装 ring
+rustls.workspace = true
 tokio = { workspace = true, features = ["process"] }
 serde.workspace = true
 serde_json.workspace = true

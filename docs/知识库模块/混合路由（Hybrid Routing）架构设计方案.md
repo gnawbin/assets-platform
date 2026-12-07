@@ -360,19 +360,26 @@ default_top_k: vector = top_k * 4 (过采样), graph = top_k * 2
 ```rust
 // 只哈希影响检索结果的字段，不含 reasons（否则改解释文案会导致缓存全失效）
 pub fn plan_hash(plan: &RoutePlan) -> String {
-    let core = serde_json::json!({
-        "mode": plan.mode,
-        "lanes": plan.lanes,
-        "fusion": plan.fusion,
-        "trust": plan.trust,
-        "filters": plan.filters,
-        "budget": plan.budget,
-        "policy_version": plan.policy_version,
-    });
-    hex::encode(Sha256::digest(core.to_string().as_bytes()))
+    let core = PlanCore {                 // 借用视图，零拷贝
+        mode: plan.mode,
+        lanes: &plan.lanes,
+        fusion: plan.fusion,
+        trust: plan.trust,
+        filters: &plan.filters,
+        budget: plan.budget,
+        policy_version: &plan.policy_version,
+    };
+    let bytes = serde_json::to_vec(&core).unwrap_or_default();  // 字段顺序固定 → 字节稳定
+    fnv1a_64_hex(&bytes)                  // 16 个十六进制字符
 }
 ```
 
+> **实现注记（2026-11-28，R0 落地时确认）**：初稿用的是 `sha256`，但 `crates/retrieval`
+> 的依赖白名单（TODO #54）只有 serde / serde_json / thiserror / async-trait，没有
+> `sha2` / `hex`。缓存判别不需要密码学强度（只用于「同 key 判等 + 日志复盘」），
+> 故改为 **FNV-1a 64**：输出 16 字符、无依赖、跨机确定性一致。
+> 若未来需要抗碰撞（多租户共享缓存且恶意构造 plan），再升级为 blake3（同样只需一个 crate）。
+>
 > `filters.perm_hash` 已在 key 中单列（沿用 V1.7 七元组），此处保留是为了「同 plan 语义完整」，不会重复破坏命中率。
 
 ---
@@ -922,7 +929,7 @@ rag:hits:{schema}:{embedding_model_version}:{chunk_strategy_version}:{top_k}:{pe
 | 新增段 | 取值 | 作用 |
 |---|---|---|
 | `route_mode` | `vector` / `graph` / `hybrid` | 防止「同一 query 在纯向量与混合模式下互串结果」 |
-| `plan_hash` | `sha256(plan 核心字段)`（§4.6，**不含 reasons**） | 权重、深度、过滤条件、`policy_version` 任一变化即失效 |
+| `plan_hash` | `FNV-1a 64(plan 核心字段)`，16 字符（§4.6，**不含 reasons**） | 权重、深度、过滤条件、`policy_version` 任一变化即失效 |
 
 ### 9.2 关键决策：`route_enabled=false` 时沿用旧 key（逐字节一致）
 
@@ -1193,6 +1200,15 @@ pub struct RetrieveParams {
 
 > 这张表是本方案「不被 V1.7 与图内核阻塞」的保证：**R0–R3 在今天的代码上就能开工**（`document_chunk.asset_id` + `knowledge_relation` 已具备构图条件）。
 
+> **落地状态（2026-11-28）**
+> - ✅ **R0 已完成**：`crates/retrieval` 全量落地（`types` / `policy` / `route` / `fusion` / `port` / `retrieve` / `error`）
+> - ✅ **R5 的纯逻辑部分已完成**：RRF + trust 加成 + cap + 稳定排序 + 预算截断，并已在 `HybridRetriever` 内部接通
+> - 🟡 **R2 的纯逻辑部分已完成**：决策表 + `plan_hash`；影子日志接线待 `service`
+> - ⏸ R1 / R3 / R4 / R6 需要数据库、图内核或 `service` 侧改动，尚未开工
+>
+> 验收基线：`cargo test -p retrieval` → 25 passed（`route_plan` 11 / `fusion_rrf` 9 / `retriever` 5）；
+> `cargo clippy -p retrieval --all-targets` 零告警。
+
 ### 12.3 验收命令
 
 ```bash
@@ -1264,10 +1280,17 @@ cargo tree -d | grep -E 'sqlx|pgvector|opentelemetry' || echo 'no duplicate deps
 | 路径 | 说明 |
 |---|---|
 | `apps/backend/src-tauri/crates/retrieval/Cargo.toml` | 纯逻辑 crate，依赖仅 serde / serde_json / thiserror / async-trait |
-| `…/crates/retrieval/src/lib.rs` | 模块导出 |
-| `…/crates/retrieval/src/{types,route,fusion,policy,port,error}.rs` | 见 §3.2 |
-| `…/crates/retrieval/tests/route_determinism.rs` | 1000 次同输入一致性 |
-| `…/crates/retrieval/tests/fusion_rrf.rs` | RRF / cap / budget / 稳定排序 |
+| `…/crates/retrieval/src/lib.rs` | 模块导出（`RetrievalPolicy` / `RouteEngine` / `HybridRetriever` / `fuse` …） |
+| `…/crates/retrieval/src/types.rs` | `RouteSignal` / `RoutePlan` / `LaneSpec` / `RouteReason` / `RetrievedChunk` / `Budget` |
+| `…/crates/retrieval/src/policy.rs` | 23 个扁平配置 + 词表（意图 / 模态 / 锚点）+ `validate` |
+| `…/crates/retrieval/src/route.rs` | 决策表 + `plan_hash`（FNV-1a 64） |
+| `…/crates/retrieval/src/fusion.rs` | `rrf_fuse` / `apply_trust_boost` / `cap_per_doc` / `truncate_by_budget` / `fuse` |
+| `…/crates/retrieval/src/port.rs` | `VectorLane` / `GraphLane` / `DocChunkPort` + `NoopGraphLane` / `NoopDocChunkPort` |
+| `…/crates/retrieval/src/retrieve.rs` | `HybridRetriever` 编排（计划 → 通道 → 融合 → 降级） |
+| `…/crates/retrieval/src/error.rs` | `RetrievalError` / `RetrievalResult` |
+| `…/crates/retrieval/tests/route_plan.rs` | 决策表顺序、1000 次确定性、`plan_hash` 语义、配置校验（11 条） |
+| `…/crates/retrieval/tests/fusion_rrf.rs` | §6.3.1 算例、去重、`min_trust`、cap、预算、并列稳定（9 条） |
+| `…/crates/retrieval/tests/retriever.rs` | Hybrid 融合、图通道降级、`route_enabled=false` 逐条等价（5 条） |
 | `…/crates/service/src/retrieval/mod.rs` | `HybridRetriever` |
 | `…/crates/service/src/retrieval/vector_lane.rs` | `LegacyScanLane` / `DocumentChunkLane` / `RagChunkLane` |
 | `…/crates/service/src/retrieval/graph_lane.rs` | `GraphLaneImpl` / `NoopGraphLane` |
@@ -1302,6 +1325,7 @@ cargo tree -d | grep -E 'sqlx|pgvector|opentelemetry' || echo 'no duplicate deps
 | 版本 | 日期 | 变更 |
 |---|---|---|
 | v1.0 | 2026-11-28 | 初稿：路由引擎、双通道、两级融合、节点映射、多模态、缓存、配置、灰度回滚、R0–R6、D-H1~D-H7 |
+| v1.1 | 2026-11-28 | **R0 落地**：新增 `crates/retrieval`（25 条单测全绿、clippy 零告警）；`plan_hash` 由 `sha256` 改为 **FNV-1a 64**（16 字符，依赖白名单内），§4.6 / §9.1 同步；R5 融合与 R2 路由的纯逻辑部分完成，§12.1 增「落地状态」 |
 
 ---
 

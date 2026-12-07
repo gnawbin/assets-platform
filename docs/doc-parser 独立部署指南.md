@@ -1,5 +1,9 @@
 # doc-parser 独立部署指南
 
+> ⚠️ **已废弃（2026-12-03）**：`apps/doc-parser` 已从仓库移除，文档解析固定走进程内 Rust
+> `crates/parser`（PDF / Office / 纯文本）。本文仅作历史部署方案留档，文中提到的 Python 侧车、
+> `DOC_PARSER_*` 配置、`DocParserClient` 与 `start_doc_parser()` 均**不再存在**，请勿照此部署。
+
 > **版本**：v1.0 ｜ **编制日期**：2026-09-22
 > **适用对象**：`apps/doc-parser`（FastAPI 多模态解析服务）+ `apps/backend`（Rust/Tauri 后端，作为调用方）
 > **本次范围**：**同机**（Docker 与 systemd 两种形态）。跨机/集中部署**暂不做**，后续事项见 §10

@@ -323,6 +323,54 @@ pub fn strip_port(endpoint_key: &str) -> &str {
     }
 }
 
+/// 端点是否指向**本机回环**（`127.0.0.0/8`、`::1`、`localhost`）
+///
+/// 只做字符串判定，不查 DNS；`local://`（本机 socket）不在此列——它不是网络地址，
+/// 失败原因与回环端口完全不同。
+///
+/// 用于探测失败时的提示：回环端口通不通，只对「探测进程所在主机」有意义；
+/// 远程集群的 kubeconfig 里出现 `127.0.0.1:6443`，几乎都是「在节点/跳板机上生成、
+/// 被直接搬到了另一台机器」，这类错误按通用的「查安全组」提示排查是白费的。
+pub fn is_loopback_endpoint(endpoint_key: &str) -> bool {
+    let endpoint_key = endpoint_key.trim();
+    let key = endpoint_key
+        .split_once("://")
+        .map_or(endpoint_key, |(_, rest)| rest);
+    // 去掉路径（`https://127.0.0.1:6443/` 末尾的 `/`）
+    let key = key.split('/').next().unwrap_or(key);
+    let host = strip_port(key)
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    if host.eq_ignore_ascii_case("localhost") || host == "::1" {
+        return true;
+    }
+    let octets: Vec<&str> = host.split('.').collect();
+    octets.len() == 4
+        && octets.first() == Some(&"127")
+        && octets.iter().all(|part| part.parse::<u8>().is_ok())
+}
+
+/// 把错误连同 `source()` 链拼成一行可读文案
+///
+/// kube / bollard 的顶层 Display 只到 `client error (Connect)`，真正的原因
+/// （`tcp connect error: …`、`invalid peer certificate: …`、`dns error: …`）在
+/// `source()` 链里。不把链拼出来，故障归类只能靠猜，界面也只能给「查安全组」
+/// 这种与真实原因无关的建议。
+///
+/// 相邻两层文案完全相同时只保留一条（`client error (Connect)` 会出现两层）。
+pub fn describe_error_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut parts: Vec<String> = vec![err.to_string()];
+    let mut cursor = err.source();
+    while let Some(source) = cursor {
+        let text = source.to_string();
+        if !text.is_empty() && parts.last().is_none_or(|last| *last != text) {
+            parts.push(text);
+        }
+        cursor = source.source();
+    }
+    parts.join("：")
+}
+
 /// 是否为本地文件系统路径
 ///
 /// 覆盖四种写法：`file:///data/lance`（已去掉 scheme 后为 `/data/lance`）、
@@ -1322,6 +1370,94 @@ mod tests {
         assert_eq!(failed.latency_ms, 5);
     }
 
+    #[test]
+    fn loopback_endpoint_detection() {
+        for endpoint in [
+            "https://127.0.0.1:6443/",
+            "127.0.0.1:6443",
+            "https://127.1.2.3:6443",
+            "http://localhost:8001",
+            "https://[::1]:6443/",
+            "LOCALHOST:2375",
+        ] {
+            assert!(is_loopback_endpoint(endpoint), "{endpoint} 应判定为回环");
+        }
+        // 本机 socket（local://）不是网络地址；非法 IPv4 与内网/域名都不算回环
+        for endpoint in [
+            "https://10.0.0.10:6443",
+            "https://192.168.0.97:6443",
+            "desktop-40s0tg7:6443",
+            "local://",
+            "",
+            "https://127.0.0:6443",
+        ] {
+            assert!(!is_loopback_endpoint(endpoint), "{endpoint} 不应判定为回环");
+        }
+    }
+
+    /// 测试用错误链（模拟 hyper-util → ConnectError → io::Error 的多层结构）
+    #[derive(Debug)]
+    struct ChainError {
+        message: &'static str,
+        source: Option<Box<dyn std::error::Error + 'static>>,
+    }
+
+    impl std::fmt::Display for ChainError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.message)
+        }
+    }
+
+    impl std::error::Error for ChainError {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.source.as_deref()
+        }
+    }
+
+    #[test]
+    fn error_chain_is_flattened_and_deduplicated() {
+        let err = ChainError {
+            message: "ServiceError: client error (Connect)",
+            source: Some(Box::new(ChainError {
+                message: "client error (Connect)",
+                source: Some(Box::new(ChainError {
+                    message: "tcp connect error",
+                    source: Some(Box::new(ChainError {
+                        message: "由于目标计算机积极拒绝，无法连接。 (os error 10061)",
+                        source: None,
+                    })),
+                })),
+            })),
+        };
+        assert_eq!(
+            describe_error_chain(&err),
+            "ServiceError: client error (Connect)：client error (Connect)：\
+             tcp connect error：由于目标计算机积极拒绝，无法连接。 (os error 10061)"
+        );
+
+        let duplicated = ChainError {
+            message: "client error (Connect)",
+            source: Some(Box::new(ChainError {
+                message: "client error (Connect)",
+                source: None,
+            })),
+        };
+        assert_eq!(
+            describe_error_chain(&duplicated),
+            "client error (Connect)",
+            "相邻重复文案只保留一条"
+        );
+    }
+
+    #[test]
+    fn loopback_failure_hint_mentions_endpoint_scope() {
+        let health = ConnectionHealth::new(Provider::Kubernetes, "https://127.0.0.1:6443/")
+            .with_failure(&OpsError::Connect("tcp connect error: refused".into()), 8);
+        assert_eq!(health.failure, FailureClass::Network);
+        assert!(health.hint().contains("回环"), "{}", health.hint());
+        assert!(health.summary().contains("回环"), "{}", health.summary());
+    }
+
     /// 注册表测试用的最小假实现（不触网、不依赖任何 feature）
     struct Dummy {
         config: ConnectionConfig,
@@ -1476,6 +1612,15 @@ impl ConnectionHealth {
         self.warnings.push(message.into());
     }
 
+    /// 排查建议（结合端点与错误原文，比 [`FailureClass::hint`] 更具体）
+    ///
+    /// 落库与前端判定仍用 `failure.code()`；本方法只服务展示层。
+    #[must_use]
+    pub fn hint(&self) -> String {
+        self.failure
+            .hint_for(&self.endpoint, self.error.as_deref().unwrap_or_default())
+    }
+
     /// 一行中文结论（探针 / 界面 toast 直接用）
     pub fn summary(&self) -> String {
         if self.ok {
@@ -1493,7 +1638,7 @@ impl ConnectionHealth {
                 self.provider.label(),
                 self.endpoint,
                 self.failure.label(),
-                self.failure.hint()
+                self.hint()
             )
         }
     }

@@ -308,7 +308,7 @@ LIMIT $3 * 4; --过采样4倍，业务层再过滤
 
 ## 6.1 文档解析模块
 ### ParseResult 扩展（B-1）
-新增 `blocks` 结构化块，向后兼容，老数据自动为空；Python 解析侧同步修改 Pydantic 模型，保证 local/remote 解析输出完全一致。
+新增 `blocks` 结构化块，向后兼容，老数据自动为空；Python 侧车已移除，`blocks` 扩展只需在 Rust 侧（`crates/parser`）维护，无需再同步 Pydantic 模型。
 ```rust
 pub struct ParseResult {
     pub file_name: String,

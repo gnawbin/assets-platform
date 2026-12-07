@@ -1,7 +1,7 @@
 # task-queue（apalis 异步任务队列）
 
-把「分钟级」的解析类任务从 HTTP 请求生命周期里搬出来：视频抽帧 + ASR + OCR、音频转写、
-大文档解析、批量向量化、离线导出等。持久化在 PostgreSQL，跨实例分摊，失败可重试、
+把「分钟级」的解析类任务从 HTTP 请求生命周期里搬出来：大文档解析（PDF / Office）、
+批量向量化、离线导出等。持久化在 PostgreSQL，跨实例分摊，失败可重试、
 可重放、可看板观测。
 
 > 正式设计文档：**[`docs/apalis异步任务队列开发文档.md`](../../../../../docs/apalis异步任务队列开发文档.md)**
@@ -13,8 +13,8 @@
 
 | 位置 | 现状 | 后果 |
 |---|---|---|
-| `crates/service/src/doc_parser.rs` | `DocParserClient` 超时放宽到 **600s**，在请求内同步调用 | 网关/代理先超时；客户端断开后解析结果无人接收 |
-| `crates/service/src/conversation_service.rs` | 聊天附件（含视频）在请求内 `download_object` → `parse_file` → 帧转 data URL | 一条消息最坏占用一个 HTTP 连接 10 分钟 |
+| 请求内解析（历史形态） | `DocParserClient` 超时放宽到 **600s**，在请求内同步调用（该客户端与 Python 侧车已移除） | 网关/代理先超时；客户端断开后解析结果无人接收 |
+| `crates/service/src/conversation_service.rs` | 聊天附件在请求内 `download_object` → `parse_file`（进程内 Rust） | 大文件最坏占用一条 HTTP 连接数分钟 |
 | `crates/api/src/lib.rs` | 后台清理用 `tokio::spawn` + `sleep` | 重启即丢，无重试、无进度 |
 | `crates/mq` | 进程内 pub/sub（可选 Pulsar）契约 | 只做事件广播，**不持久化**、不重放 |
 | `crates/workflow` | BPMN / adk-graph 业务流（审批、会签） | 不是任务队列，不解决「谁执行、失败怎么办」 |

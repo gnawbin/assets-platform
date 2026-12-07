@@ -78,3 +78,60 @@ CREATE INDEX IF NOT EXISTS idx_ops_ssh_session_user
 
 CREATE INDEX IF NOT EXISTS idx_ops_ssh_session_target
     ON {schema}.ops_ssh_session(target_id, started_at DESC);
+
+-- =====================
+-- 3. ops_ssh_monitor_sample 主机监控历史采样（内存 / 磁盘 / 系统 / 进程趋势）
+-- =====================
+CREATE TABLE IF NOT EXISTS {schema}.ops_ssh_monitor_sample (
+    id BIGINT PRIMARY KEY,
+    target_id BIGINT NOT NULL,              -- 软引用 ops_ssh_target.id（不建外键）
+    collected_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ok SMALLINT NOT NULL DEFAULT 1,
+    error TEXT,
+    -- 系统
+    hostname VARCHAR(255),
+    os_name VARCHAR(128),
+    os_version VARCHAR(128),
+    kernel VARCHAR(128),
+    arch VARCHAR(32),
+    uptime_secs BIGINT,
+    load1 REAL,
+    load5 REAL,
+    load15 REAL,
+    -- 内存 / Swap（字节）
+    mem_total_bytes BIGINT,
+    mem_used_bytes BIGINT,
+    mem_available_bytes BIGINT,
+    mem_used_percent REAL,
+    swap_total_bytes BIGINT,
+    swap_used_bytes BIGINT,
+    -- 磁盘聚合（明细存 TEXT，内容为 JSON 数组字符串）
+    disk_total_bytes BIGINT,
+    disk_used_bytes BIGINT,
+    disk_used_percent REAL,
+    disk_mounts TEXT,
+    -- 进程（明细存 TEXT，内容为 JSON 数组字符串）
+    process_count INTEGER,
+    top_processes TEXT,
+    latency_ms INTEGER
+);
+
+COMMENT ON TABLE {schema}.ops_ssh_monitor_sample IS 'SSH 主机监控历史采样：内存 / 磁盘 / 系统 / 进程，趋势只读标量列，明细以 JSON 文本存放';
+COMMENT ON COLUMN {schema}.ops_ssh_monitor_sample.target_id IS '软引用 ops_ssh_target.id（不建外键，避免软删阻塞）';
+COMMENT ON COLUMN {schema}.ops_ssh_monitor_sample.ok IS '1 = 采集成功；0 = 失败（error 记原因）';
+COMMENT ON COLUMN {schema}.ops_ssh_monitor_sample.disk_mounts IS '各挂载点明细的 JSON 数组字符串（[{filesystem,mount,total_bytes,used_bytes,available_bytes,used_percent}]）';
+COMMENT ON COLUMN {schema}.ops_ssh_monitor_sample.top_processes IS 'Top 进程明细的 JSON 数组字符串（[{pid,user,cpu_percent,mem_percent,rss_bytes,comm}]）';
+
+CREATE INDEX IF NOT EXISTS idx_ops_ssh_monitor_sample_target
+    ON {schema}.ops_ssh_monitor_sample(target_id, collected_at DESC);
+
+-- =====================
+-- 4. 网络监控列 + 主机 kill 放行开关（幂等 ALTER，存量库安全）
+-- =====================
+ALTER TABLE {schema}.ops_ssh_monitor_sample ADD COLUMN IF NOT EXISTS net_rx_bytes BIGINT;
+ALTER TABLE {schema}.ops_ssh_monitor_sample ADD COLUMN IF NOT EXISTS net_tx_bytes BIGINT;
+ALTER TABLE {schema}.ops_ssh_monitor_sample ADD COLUMN IF NOT EXISTS net_conn_count INTEGER;
+ALTER TABLE {schema}.ops_ssh_monitor_sample ADD COLUMN IF NOT EXISTS net_listen_count INTEGER;
+ALTER TABLE {schema}.ops_ssh_monitor_sample ADD COLUMN IF NOT EXISTS net_json TEXT;
+-- 1 = 允许对该主机远程 kill 进程（默认 0，配合环境开关 SSH_PROCESS_KILL_ENABLED 与权限点 ssh:process:kill）
+ALTER TABLE {schema}.ops_ssh_target ADD COLUMN IF NOT EXISTS allow_process_kill SMALLINT NOT NULL DEFAULT 0;

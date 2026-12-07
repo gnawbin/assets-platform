@@ -539,6 +539,7 @@ pub(crate) async fn execute_platform_tool(tool: &str, arguments: &Value) -> Resu
                 max_tokens: 2000,
                 okf_type_filter: None,
                 min_similarity: 0.0,
+                ..RetrieveParams::default()
             };
             let chunks = RAGRetriever::retrieve(&params).await?;
             let results: Vec<Value> = chunks

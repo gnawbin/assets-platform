@@ -1,0 +1,17 @@
+[package]
+edition = "2024"
+name = "retrieval"
+version = "0.1.0"
+description = "混合路由检索（向量通道 + 图谱通道 + RRF 融合 + 信任重排）：纯逻辑、零 IO"
+
+[lints]
+workspace = true
+
+# 所有依赖版本均在根 Cargo.toml 的 [workspace.dependencies] 中定义。
+# 本 crate 刻意「零驱动依赖」：不出现 sqlx / pgvector / redis / moka / reqwest。
+# 图内核 trustgraph-lite 也不在此依赖：端口只吃 NodeId = i64，由 service 侧适配。
+[dependencies]
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

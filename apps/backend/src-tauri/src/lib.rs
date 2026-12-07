@@ -23,12 +23,12 @@ fn load_env() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 必须在任何 TLS 使用之前安装进程级 rustls provider（reqwest / tonic / sqlx 共用）；
+    // 桌面入口 main.rs 直接调用本函数，因此这里覆盖桌面与 mobile entry。
+    utils::tls::install_rustls_crypto_provider();
+
     // 应用启动时加载 .env 环境变量
     load_env();
-
-    // 自动启动 doc-parser 侧车（Python FastAPI，用于多模态文件/视频解析）
-    // 端口已在运行时跳过；返回的 Child 句柄保持到应用退出
-    let _doc_parser_child = service::doc_parser::start_doc_parser();
 
     // 初始化 tracing 日志系统
     if let Err(e) = utils::logging::init_tracing() {

@@ -4,7 +4,7 @@
 //! 1. 任务体必须整体包在 `database::with_schema(task.tenant, ..)` 里，否则会写到
 //!    `GLOBAL_SCHEMA`（串租户）；
 //! 2. CPU 密集的上传/解析不在 async 线程上跑：本地解析走 `parser`（内部 `spawn_blocking`），
-//!    音视频走 Python 侧车；重任务额外受进程级信号量限制；
+//!    重任务额外受进程级信号量限制；
 //! 3. 长任务必须 `long_running()`，否则会被判定为孤儿并被别的实例重复领取。
 
 use std::future::Future;
@@ -368,12 +368,9 @@ async fn run_parse(
     progress.stage("downloading", 20).await;
     let local = localize(&task, work_dir.path()).await?;
 
-    // local（进程内 Rust）/ remote（Python 侧车）由 DOC_PARSER_BACKEND 决定，本 crate 不感知
+    // 解析固定走进程内 Rust（crates/parser）
     progress.stage("parsing", 40).await;
-    let client = service::doc_parser::DocParserClient::new();
-    let local_path = local.to_string_lossy().to_string();
-    let result = client
-        .parse_file(&local_path, &task.options)
+    let result = parser::parse_file(&local, parser::ParseOptions::from_json(&task.options))
         .await
         .map_err(TaskError::from_parse_error)?;
 

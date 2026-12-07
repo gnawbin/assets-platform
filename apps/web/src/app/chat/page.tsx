@@ -39,6 +39,8 @@ export default function ChatPage() {
     const [loading, setLoading] = useState(false);
     const [sending, setSending] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    /** 最近一次发送失败的原因（内联展示，同时保留用户已发出的消息） */
+    const [sendError, setSendError] = useState<string | null>(null);
     const [isNewConversation, setIsNewConversation] = useState(false);
     const viewport = useRef<HTMLDivElement>(null);
 
@@ -160,6 +162,7 @@ export default function ChatPage() {
         const question = input.trim();
         setInput('');
         setSending(true);
+        setSendError(null);
 
         const msgAttachments = attachments.length > 0 ? [...attachments] : undefined;
         setMessages(prev => [...prev, {
@@ -204,8 +207,10 @@ export default function ChatPage() {
 
             setTimeout(() => viewport.current?.scrollTo({ top: viewport.current.scrollHeight, behavior: 'smooth' }), 100);
         } catch (err: any) {
-            notifications.show({ title: '发送失败', message: err.message || '请稍后重试', color: 'red' });
-            setMessages(prev => prev.slice(0, -1));
+            const message = err?.message || '请稍后重试';
+            // 保留用户消息：回滚会让人以为消息丢了，改为在原位提示失败原因
+            setSendError(message);
+            notifications.show({ title: '发送失败', message, color: 'red' });
         } finally { setSending(false); }
     };
 
@@ -313,6 +318,18 @@ export default function ChatPage() {
                                             );
                                         })()}
                                     </Group>
+                                )}
+                                {sendError && (
+                                    <Alert
+                                        icon={<IconAlertCircle size={16} />}
+                                        title="发送失败"
+                                        color="red"
+                                        variant="light"
+                                        withCloseButton
+                                        onClose={() => setSendError(null)}
+                                    >
+                                        {sendError}
+                                    </Alert>
                                 )}
                                 <ScrollArea h={500} viewportRef={viewport}>
                                     {messages.length === 0 ? (

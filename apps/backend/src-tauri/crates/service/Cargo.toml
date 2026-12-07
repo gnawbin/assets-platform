@@ -17,7 +17,7 @@ sandbox-openshell.workspace = true
 llm.workspace = true
 llm-anthropic.workspace = true
 llm-openai.workspace = true
-# 本地解析后端（DOC_PARSER_BACKEND=local），设计文档：docs/Rust原生多模态解析后端设计方案.md
+# 文档解析（进程内 Rust：pdf / office / 纯文本），实现见 crates/parser
 async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
@@ -35,6 +35,9 @@ ops-exec.workspace = true
 remote-shell = {workspace = true, features = ["ssh"]}
 rand.workspace = true
 reqwest.workspace = true
+# 混合路由检索内核（路由决策 / RRF 融合 / 通道端口）；IO 适配器在本 crate 的
+# `retrieval` 模块：LegacyScanLane（现状复刻）、SqlChunkHydrator（回表取正文）
+retrieval.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
