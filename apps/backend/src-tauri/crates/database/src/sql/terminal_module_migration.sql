@@ -167,3 +167,71 @@ CREATE INDEX IF NOT EXISTS idx_ops_ssh_file_op_target
 CREATE INDEX IF NOT EXISTS idx_ops_ssh_file_op_user
     ON {schema}.ops_ssh_file_op(user_id, started_at DESC);
 
+-- =====================
+-- 6. 图形远程桌面（VNC / RDP）：目标配置 + 会话审计
+--    归属：docs/运维终端/远程桌面（RDP+VNC）实施方案.md
+--    形态：平台只做「WebSocket 与 TCP 字节中继」，协议服务端由目标机自带
+--          （xrdp / tigervnc-server / Windows RDP），因此这里没有任何协议字段。
+-- =====================
+CREATE TABLE IF NOT EXISTS {schema}.ops_desktop_target (
+    id                   BIGINT PRIMARY KEY,
+    target_name          VARCHAR(100) NOT NULL,
+    protocol             VARCHAR(16)  NOT NULL,            -- vnc / rdp
+    host                 VARCHAR(255) NOT NULL,            -- 目标 IP 或主机名（不含 scheme）
+    port                 INTEGER      NOT NULL,            -- vnc 默认 5900 / rdp 默认 3389
+    asset_id             BIGINT,                           -- 软引用 assets.id（不建外键）
+    credential_hint      VARCHAR(128),                     -- 只放「VNC 密码（已配置）」这类提示
+    auth_config_enc      TEXT,                             -- base64(nonce + ciphertext)，只进不出
+    view_only            SMALLINT     NOT NULL DEFAULT 0,  -- 1=前端强制只读（服务端字节透明，不强制）
+    max_sessions         INTEGER      NOT NULL DEFAULT 3,  -- 单目标并发上限
+    connect_timeout_secs INTEGER      NOT NULL DEFAULT 10,
+    description          TEXT,
+    enabled              SMALLINT     NOT NULL DEFAULT 1,
+    last_connected_at    TIMESTAMPTZ,
+    last_error           TEXT,
+    created_by           BIGINT,
+    created_at           TIMESTAMPTZ,
+    updated_by           BIGINT,
+    updated_at           TIMESTAMPTZ,
+    deleted              SMALLINT     NOT NULL DEFAULT 0
+);
+
+COMMENT ON TABLE {schema}.ops_desktop_target IS '图形远程桌面目标（VNC / RDP）；凭证为 AES-256-GCM 密文，密钥来自 LLM_KEY_ENCRYPT_KEY';
+COMMENT ON COLUMN {schema}.ops_desktop_target.protocol IS '协议：vnc / rdp（决定默认端口与前端渲染组件）';
+COMMENT ON COLUMN {schema}.ops_desktop_target.asset_id IS '软引用 assets.id（不建外键，避免软删阻塞）';
+COMMENT ON COLUMN {schema}.ops_desktop_target.auth_config_enc IS '凭证密文（base64(nonce + ciphertext)），只进不出';
+COMMENT ON COLUMN {schema}.ops_desktop_target.view_only IS '1=前端强制只读；服务端只做字节中继，无法强制（方案 §10.3）';
+COMMENT ON COLUMN {schema}.ops_desktop_target.deleted IS '软删除标记：0=未删除 1=已删除';
+
+CREATE UNIQUE INDEX IF NOT EXISTS uk_ops_desktop_target_name
+    ON {schema}.ops_desktop_target(target_name) WHERE deleted = 0;
+
+CREATE INDEX IF NOT EXISTS idx_ops_desktop_target_asset
+    ON {schema}.ops_desktop_target(asset_id) WHERE deleted = 0;
+
+CREATE TABLE IF NOT EXISTS {schema}.ops_desktop_session (
+    id           BIGINT PRIMARY KEY,
+    target_id    BIGINT      NOT NULL,           -- 软引用 ops_desktop_target.id（不建外键）
+    user_id      BIGINT      NOT NULL,
+    protocol     VARCHAR(16) NOT NULL,           -- vnc / rdp
+    state        VARCHAR(16) NOT NULL,           -- opening / active / closed / failed
+    client_ip    VARCHAR(64),
+    started_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ended_at     TIMESTAMPTZ,
+    bytes_in     BIGINT      NOT NULL DEFAULT 0, -- 客户端 → 目标机
+    bytes_out    BIGINT      NOT NULL DEFAULT 0, -- 目标机 → 客户端
+    close_reason VARCHAR(64),                    -- client_closed / target_closed / idle_timeout / forced / error
+    error        TEXT
+);
+
+COMMENT ON TABLE {schema}.ops_desktop_session IS '图形远程桌面会话审计（谁 / 何时 / 哪台 / 协议 / 字节数 / 关闭原因）；字节泵只存在于持有它的进程内';
+COMMENT ON COLUMN {schema}.ops_desktop_session.target_id IS '软引用 ops_desktop_target.id（不建外键，避免软删阻塞）';
+COMMENT ON COLUMN {schema}.ops_desktop_session.state IS '会话状态：opening / active / closed / failed';
+COMMENT ON COLUMN {schema}.ops_desktop_session.close_reason IS '关闭原因：client_closed / target_closed / idle_timeout / forced / error';
+
+CREATE INDEX IF NOT EXISTS idx_ops_desktop_session_user
+    ON {schema}.ops_desktop_session(user_id, started_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_ops_desktop_session_target
+    ON {schema}.ops_desktop_session(target_id, started_at DESC);
+

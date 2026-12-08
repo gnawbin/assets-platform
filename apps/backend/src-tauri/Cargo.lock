@@ -514,6 +514,7 @@ dependencies = [
  "futures",
  "jsonwebtoken",
  "parser",
+ "remote-desktop",
  "remote-shell",
  "sandbox",
  "serde",
@@ -10547,6 +10548,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
+name = "remote-desktop"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "remote-shell"
 version = "0.1.0"
 dependencies = [
@@ -11648,6 +11659,7 @@ dependencies = [
  "ops-exec",
  "parser",
  "rand 0.10.3",
+ "remote-desktop",
  "remote-shell",
  "reqwest 0.13.5",
  "retrieval",
@@ -15765,6 +15777,17 @@ dependencies = [
  "windows",
  "windows-core",
  "windows-version",
+]
+
+[[package]]
+name = "ws-spike"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

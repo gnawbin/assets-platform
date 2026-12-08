@@ -1,0 +1,19 @@
+[package]
+edition = "2024"
+name = "remote-desktop"
+version = "0.1.0"
+
+[lints]
+workspace = true
+
+# 图形远程桌面的「通道侧」契约：目标校验 + 连接 + 探活。
+#
+# 刻意守住的边界（与实施方案 §2 D1 / §4.2 一致）：
+# - **不依赖 axum**：WS 泵在 crates/api 的 desktop_relay 里（依赖方向同 remote-shell）
+# - **不依赖任何 RDP / VNC 协议库**：平台只做字节中继，协议由目标机自带
+# - 默认编译（本 crate 无重依赖），是否可用由 OPS_DESKTOP_ENABLED 在 service 层控
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+tokio = {workspace = true, features = ["io-util"]}
+tracing.workspace = true

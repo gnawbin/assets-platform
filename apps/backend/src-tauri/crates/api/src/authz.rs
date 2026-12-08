@@ -139,6 +139,11 @@ pub const SERVICE_FORBIDDEN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/ops/ssh/targets/{id}/files/upload"),
     ("POST", "/api/ops/ssh/targets/{id}/files/download-ticket"),
     ("GET", "/api/ops/ssh/file-ops"),
+    // 图形远程桌面（VNC / RDP）：WS 中继靠一次性票据，服务身份（API Key）不得直连
+    ("GET", "/api/ops/desktop/sessions/{sessionId}/ws"),
+    // 开会话 / 关会话都取 `Extension<UserContext>`（审计 user_id）→ 服务身份 403
+    ("POST", "/api/ops/desktop/sessions"),
+    ("DELETE", "/api/ops/desktop/sessions/{sessionId}"),
 ];
 
 
@@ -454,6 +459,23 @@ pub const ROUTE_PERMS: &[(&str, &str, &str)] = &[
         "ssh:sftp:download",
     ),
     ("GET", "/api/ops/ssh/file-ops", "ssh:sftp:list"),
+    // ===== 图形远程桌面（VNC / RDP）=====
+    // 权限点遵守「模块:资源[:动作]」：desktop:target:* / desktop:session:*
+    ("GET", "/api/ops/desktop/targets", "desktop:target:list"),
+    ("GET", "/api/ops/desktop/targets/{id}", "desktop:target:list"),
+    ("POST", "/api/ops/desktop/targets", "desktop:target:create"),
+    ("POST", "/api/ops/desktop/targets/test", "desktop:target:test"),
+    ("PUT", "/api/ops/desktop/targets/{id}", "desktop:target:update"),
+    ("DELETE", "/api/ops/desktop/targets/{id}", "desktop:target:delete"),
+    ("POST", "/api/ops/desktop/targets/{id}/probe", "desktop:target:test"),
+    ("GET", "/api/ops/desktop/sessions", "desktop:session:list"),
+    ("POST", "/api/ops/desktop/sessions", "desktop:session:open"),
+    ("DELETE", "/api/ops/desktop/sessions/{sessionId}", "desktop:session:close"),
+    (
+        "GET",
+        "/api/ops/desktop/sessions/{sessionId}/ws",
+        "desktop:session:attach",
+    ),
     // ===== 大文件上传 =====
     ("POST", "/api/upload/init", "upload:file:add"),
     ("POST", "/api/upload/{id}/start", "upload:file:add"),

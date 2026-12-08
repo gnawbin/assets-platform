@@ -3700,6 +3700,40 @@ WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 192);
 
 
 -- ==============================
+-- 11.5 图形远程桌面（VNC / RDP）菜单（菜单 + 按钮）
+-- 说明：与运维采集 / SSH 终端共用目录 7；按钮行的 command_name / http_method / http_path
+--       必须与方案 §5.1 逐字一致，否则 authz 启动自检会把它们算成「code-only 路由」。
+-- ==============================
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 66, '远程桌面', 7, '/ops/desktop', '/ops/desktop/page', 'IconDeviceDesktop', 7, true, 'desktop:target:list', 2, false, 'get_desktop_targets', 'GET', '/api/ops/desktop/targets', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 66);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 193, '新增桌面目标', 66, NULL, NULL, NULL, 1, true, 'desktop:target:create', 3, true, 'create_desktop_target', 'POST', '/api/ops/desktop/targets', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 193);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 194, '编辑桌面目标', 66, NULL, NULL, NULL, 2, true, 'desktop:target:update', 3, true, 'update_desktop_target', 'PUT', '/api/ops/desktop/targets/{id}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 194);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 195, '删除桌面目标', 66, NULL, NULL, NULL, 3, true, 'desktop:target:delete', 3, true, 'delete_desktop_target', 'DELETE', '/api/ops/desktop/targets/{id}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 195);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 196, '测试连通性', 66, NULL, NULL, NULL, 4, true, 'desktop:target:test', 3, true, 'probe_desktop_target', 'POST', '/api/ops/desktop/targets/{id}/probe', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 196);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 197, '打开桌面会话', 66, NULL, NULL, NULL, 5, true, 'desktop:session:open', 3, true, 'open_desktop_session', 'POST', '/api/ops/desktop/sessions', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 197);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 198, '桌面接入(WS)', 66, NULL, NULL, NULL, 6, true, 'desktop:session:attach', 3, true, 'attach_desktop_session', 'GET', '/api/ops/desktop/sessions/{sessionId}/ws', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 198);
+
+
+-- ==============================
 -- 12. 默认角色菜单关联（super_admin 角色 → 所有菜单）
 -- ==============================
 -- 必须放在**所有** sys_menu INSERT 之后执行，否则后续追加的菜单

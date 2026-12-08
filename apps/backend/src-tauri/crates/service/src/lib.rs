@@ -31,6 +31,8 @@ pub mod ssh_service;
 pub mod ssh_monitor_service;
 // SFTP 文件传输：浏览 / 上传 / 下载 / 新建 / 重命名 / 删除 + 操作审计
 pub mod sftp_service;
+// 图形远程桌面（VNC / RDP）：目标 CRUD + 探活 + 会话 hub + 审计（字节泵在 api 层）
+pub mod desktop_service;
 pub mod tenant_service;
 pub mod user_service;
 

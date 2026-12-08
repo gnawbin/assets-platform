@@ -2,7 +2,7 @@
 
 > **关联文档**：`SSH终端实施方案.md`（下称“SSH 方案”，本方案沿用其「一次性票据 + WS 泵 + 三层分层 + 权限 / 菜单 / httpAdapter 四处对齐」口径）、`SFTP文件传输实施方案.md`（同构的「一条通道 + 一组权限点 + 一个页面」范式）、`../运维采集模块/容器日志、性能与终端实施方案.md`（WS 通道与中文降级提示口径）、`../桌面与Web全HTTP改造清单.md`
 > **落地形态**：在现有 `assets-platform` 上增量扩展；**不研发 RDP / VNC 协议服务端**——目标机自带 `xrdp` / `tigervnc-server` / Windows RDP，平台只做「WebSocket ↔ TCP 字节中继 + 一次性票据 + 权限 + 审计」。**不改** `ops_connection` / `ops_ssh_target` / `assets` / `asset_category` 任何列
-> **状态**：方案待评审（P0 spike 未执行，见 §9.3） · **更新日期**：2026-12-08
+> **状态**：后端 + 前端骨架已落盘（`cargo check` / `tsc --noEmit` 均 EXIT=0，见 §11）；**P0 spike 的浏览器段与 RDP 渲染器仍未完成**，遗留项见 §11.2 · **更新日期**：2026-12-08
 
 ---
 
@@ -378,10 +378,13 @@ pub async fn pump(
     "ttl": 60,
     "protocol": "vnc",
     "viewOnly": false,
-    "target": { "id": "1846723456789012", "name": "测试机-桌面", "host": "10.20.1.31", "port": 5900 }
+    "target": { "id": "1846723456789012", "name": "测试机-桌面", "host": "10.20.1.31", "port": 5900 },
+    "vncPassword": "仅当平台代管 VNC 凭证时出现（见 §10.3 的边界说明）"
   }
 }
 ```
+
+> **为什么响应里会出现 VNC 密码**：RFB 的认证发生在**浏览器与目标机之间**，平台只转发字节，无法替前端完成握手。所以密码**必然**要到达前端；落库加密防的是「拖库」，不是「防发起会话的用户看到自己的密码」。默认建议**不存密码**（前端弹框输入），仅在「统一代管」场景才填。
 
 ### 5.2 WebSocket 帧协议（**字节透明**）
 
@@ -401,7 +404,7 @@ pub async fn pump(
 | 400 | `protocol` 不在枚举 / `targetId` 非法 / `view_only` 与 `viewOnly` 冲突 | `无效的参数：{detail}` |
 | 403 | 权限点缺失；目标不在允许网段 / 端口白名单 | `无权访问该目标：{reason}` |
 | 404 | 目标已软删 / 跨租户访问 | `目标不存在` |
-| 409 | 票据无效、已过期或已被消费 | `票据无效或已过期，请重新打开会话` |
+| 401 | 票据无效、已过期或已被消费 | `票据无效或已过期，请重新打开会话` |
 | 429 | 单用户 / 单目标并发超限 | `并发会话已达上限（当前上限 {limit}），请先关闭其他会话` |
 | 502 | `connect` / `probe` 失败 | `目标不可达：{host}:{port}（{io_error}）` |
 | 503 | `OPS_DESKTOP_ENABLED=false` | `远程桌面功能未启用（OPS_DESKTOP_ENABLED=false）` |
@@ -627,6 +630,7 @@ S6 结论：票据单次消费=是/否｜DELETE 到 WS 关闭=__ms
 
 - 审计只能到**会话级**（谁 / 何时 / 哪台 / 协议 / 字节数 / 关闭原因）。图形协议里的人眼操作**无法**做命令级审计；命令级审计仍走已有的 SSH 终端。
 - **`view_only` 是前端承诺，不是服务端强制**：中继是字节透明的，服务端分不清「输入方向」与「图像方向」，也没有解密能力（RDP 走 TLS / CredSSP，VNC 认证在客户端协商）。页面上必须提示「只读仅防误操作，不是权限边界」。
+- **VNC 密码必然到达前端**：RFB 认证是浏览器 ↔ 目标机的握手，平台无法代办。`auth_config_enc` 的加密只解决「拖库」问题；因此默认策略是**不存密码**（打开会话时前端弹框输入），仅在需要统一代管时才落库，并由 `POST /sessions` 一次性回给会话发起人（受 `desktop:session:open` 保护、不进日志）。
 - 因此：真正的权限边界是「能不能连上这台目标」（`desktop:session:open` + 目标网段白名单），而不是「连上后能不能操作」。
 
 ### 10.4 环境变量
@@ -654,8 +658,54 @@ S6 结论：票据单次消费=是/否｜DELETE 到 WS 关闭=__ms
 
 ---
 
-## 11. 变更记录
+## 11. 实施进度与遗留（2026-12-08 实机核对）
+
+### 11.1 已完成并验证
+
+| 步 | 产出（落盘位置） | 验证命令 | 结果 |
+|---|---|---|---|
+| S0 spike | `crates/ws-spike/`（WS↔TCP 字节桥 + `/spike/probe` 探活 + 一次性票据 + 页面自报日志）；`script/spike/{vnc.html,rdp.html,README.md,task.cmd,svc.cmd,tsc.cmd}` | `cargo test -p ws-spike` | ✅ 3/3 通过 |
+| S1 数据层 | `terminal_module_migration.sql`（两表，挂现有迁移）；`models.rs`（`OpsDesktopTarget` / `OpsDesktopSession`） | `cargo check -p database` | ✅ EXIT=0 |
+| S2 契约 crate | `crates/remote-desktop/`（`DesktopProtocol` / `HostAllowlist` / `connect` / `probe` / `RelayLimits`，零第三方协议依赖） | `cargo test -p remote-desktop` | ✅ 14/14 通过 |
+| S3 service | `crates/service/src/desktop_service.rs`（CRUD + 探活 + 配额 + 会话 hub + 审计 + `open_stream`） | 随 S4 一并 check | ✅ 编译通过 |
+| S4 api | `api/src/{desktop_ticket,desktop_relay,desktop_routes}.rs` + `lib.rs`（两支子 router + 8 条 REST） | `cargo check -p api` | ✅ 编译通过 |
+| S5 权限/文档 | `authz.rs`（`ROUTE_PERMS` 11 条 + `SERVICE_FORBIDDEN_ROUTES` 3 条）；`apidoc/src/openapi.rs`（10 条 REST） | `cargo check -p apidoc` | ✅ 编译通过 |
+| S6 种子 | `public_initial_data.sql` §11.5（菜单 **66** + 按钮 **193–198**，位于 §12 之前，幂等） | 幂等重跑 | ✅ 结构核对通过 |
+| S7 前端服务 | `apps/web/src/services/desktopService.ts`（10 方法 + `buildDesktopWsUrl`）；`httpAdapter.ts` 10 条命令 | `pnpm --filter web exec tsc --noEmit` | ✅ EXIT=0 |
+| S8 前端页面 | `app/ops/desktop/page.tsx` + `components/Ops/DesktopViewer.tsx`（noVNC 懒加载，失败给安装提示） | 同上 | ✅ 类型通过 |
+| S9 图标 | `Sidebar.tsx` 的 `ICON_MAP` **已存在** `IconDeviceDesktop`，零改动 | — | ✅ |
+
+> 实施期修正的真实问题（供后续参考）：`DashMap::get` 需 `&i64`；`AuthPrincipal` 必须从 `super::auth` 导入（`authz` 里的同名是私有再导出）；axum 0.8 的 `WebSocket` **没有** `close()`，用 `send(Message::Close(None))`；noVNC 实例需自定义最小接口 `RfbLike` 才能通过 `tsc`。
+
+### 11.2 遗留项（**必须先处理这 4 条，才算真正可用**）
+
+| # | 遗留 | 影响 | 处理方式 |
+|---|---|---|---|
+| L1 | **service / api 的单测未跑通** | 编译已绿，但 `desktop_service` 的 7 个单测与 `desktop_ticket` 的 4 个单测尚未执行过；本机终端会话被反复打断（多个 cargo 抢构建锁死锁，已清理 5 个僵尸进程） | 在稳定终端执行：`cargo test -p service --lib desktop`、`cargo test -p api --lib desktop`；若失败按 §9.1 修 |
+| L2 | **S0 的浏览器段未执行**（§9.3 的 S1/S2/S4 结论为空） | RDP 走「自研泵」还是「Devolutions Gateway」仍悬空 | ① `pnpm add -w -D @novnc/novnc @devolutions/iron-remote-desktop @devolutions/iron-remote-desktop-rdp@0.8.0`；② 产物复制到 `script/spike/vendor/{novnc,ironrdp,ironrdp-rdp}/`；③ `cargo run -p ws-spike` 后开 `http://127.0.0.1:17001/`（VNC 页）与 `/rdp`（RDP 页）；④ 把 `script/spike/spike-log.txt` 的事实填回 §9.3 |
+| L3 | **RDP 渲染器留白** | `DesktopViewer` 对 `rdp` 只给「需安装 IronRDP 包」提示，**未接** IronRDP WASM | 依赖 L2 的 S1/S2 结论：走自研泵则按 `ConfigBuilder` 实际字段接线；走 Gateway 则前端只改 `withServerUrl` 指向 Gateway |
+| L4 | **`crates/ws-spike` 仍在工作区里** | 它是 `crates/*` 通配成员，会参与全量构建（目前无害，编译已验证） | spike 结论落档后删除：`Remove-Item -Recurse -Force apps\backend\src-tauri\crates\ws-spike, script\spike`（无需改根 `Cargo.toml`） |
+
+### 11.3 未纳入本期、按原计划后置
+
+| 项 | 归属 |
+|---|---|
+| 音频重定向、多显示器、USB/打印机/磁盘重定向、二进制剪贴板、双向文件拖拽 | P3（§0.2 / §10.5） |
+| 会话最长时长（`DESKTOP_MAX_DURATION_SECS`） | P2 增强 |
+| 桌面端（Tauri）原生 RDP 客户端拉起 | 不在本方案（前端纯 HTTP 单通道） |
+| 审计报表页（会话历史筛选/导出） | 后续迭代（当前只有 `GET /sessions` 列表） |
+
+### 11.4 上线前的 Go/No-Go 判定
+
+1. L1 全绿 + L2 的 S1–S4 有结论 + L3 至少 VNC 端到端可用 ⇒ **可以按「仅 VNC」放量**。
+2. RDP 要放量必须额外满足：S1 通过（或已接 Gateway）且 S3（xrdp `security_layer` 组合）有明确可用配置。
+3. 目标机侧必须已完成《远程桌面目标机（xrdp+TigerVNC）安装与安全配置清单》§6 的双层收口，否则**禁止上线**（等于把 3389/590x 暴露到公网）。
+
+---
+
+## 12. 变更记录
 
 | 日期 | 变更 | 说明 |
 |---|---|---|
 | 2026-12-08 | 初稿 | 形态定为「纯中继（A）+ 浏览器端解码」；给出 10 REST + 1 WS 契约、两表 DDL、10 条权限点 + 菜单 66 / 按钮 193–198、P0 spike 六条验收口径；目标机安装与加固独立成文 |
+| 2026-12-08 | 实施 P1/P2 骨架 | 新增 §11「实施进度与遗留」；`remote-desktop` crate / `desktop_service` / `desktop_ticket` / `desktop_relay` / `desktop_routes` / 种子 / 前端 service 与页面全部落盘；`cargo check -p service -p api -p apidoc` 与 `tsc --noEmit` 均 EXIT=0；订正 §5.1（VNC 密码必然到前端）与 §5.3（票据失效 401） |

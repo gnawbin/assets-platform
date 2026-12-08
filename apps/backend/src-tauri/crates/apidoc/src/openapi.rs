@@ -217,6 +217,17 @@ use utoipa::{Modify, OpenApi};
         api::sftp_routes::create_download_ticket,
         api::sftp_routes::download_file,
         api::sftp_routes::list_file_ops,
+        // 图形远程桌面（VNC / RDP）：10 条 REST（WS 通道不登记，utoipa 表达不了 101）
+        api::desktop_routes::list_targets,
+        api::desktop_routes::get_target,
+        api::desktop_routes::create_target,
+        api::desktop_routes::update_target,
+        api::desktop_routes::delete_target,
+        api::desktop_routes::probe_draft,
+        api::desktop_routes::probe_target,
+        api::desktop_routes::list_sessions,
+        api::desktop_routes::open_session,
+        api::desktop_routes::close_session,
         // 大文件上传
         api::upload_routes::init_upload,
         api::upload_routes::start_upload,

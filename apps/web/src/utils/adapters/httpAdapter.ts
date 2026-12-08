@@ -157,6 +157,19 @@ export const COMMAND_ROUTE_MAP: Record<string, RouteMapping> = {
     },
     get_sftp_file_ops: { method: 'GET', path: '/api/ops/ssh/file-ops' },
 
+    // ======================== 运维终端（图形远程桌面 VNC / RDP） ========================
+    // 注意：WS 通道（/sessions/{sessionId}/ws）走 buildDesktopWsUrl，不经过本映射表
+    get_desktop_targets: { method: 'GET', path: '/api/ops/desktop/targets' },
+    get_desktop_target: { method: 'GET', path: '/api/ops/desktop/targets/{id}' },
+    create_desktop_target: { method: 'POST', path: '/api/ops/desktop/targets' },
+    update_desktop_target: { method: 'PUT', path: '/api/ops/desktop/targets/{id}' },
+    delete_desktop_target: { method: 'DELETE', path: '/api/ops/desktop/targets/{id}' },
+    probe_desktop_target: { method: 'POST', path: '/api/ops/desktop/targets/{id}/probe' },
+    probe_draft_desktop_target: { method: 'POST', path: '/api/ops/desktop/targets/test' },
+    get_desktop_sessions: { method: 'GET', path: '/api/ops/desktop/sessions' },
+    open_desktop_session: { method: 'POST', path: '/api/ops/desktop/sessions' },
+    close_desktop_session: { method: 'DELETE', path: '/api/ops/desktop/sessions/{sessionId}' },
+
     // ======================== 部门 ========================
     get_departments: { method: 'GET', path: '/api/departments' },
     insert_department: { method: 'POST', path: '/api/departments' },

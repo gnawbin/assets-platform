@@ -40,6 +40,10 @@ pub mod ssh_routes;
 pub mod ssh_ticket;
 // 运维终端 SFTP：文件浏览 / 上传 / 下载（下载走一次性票据，单独装配）
 pub mod sftp_routes;
+// 图形远程桌面（VNC / RDP）：目标 CRUD + 会话票据 + WS 字节中继
+pub mod desktop_relay;
+pub mod desktop_routes;
+pub mod desktop_ticket;
 pub mod sftp_ticket;
 pub mod tenant_routes;
 pub mod upload_routes;
@@ -397,6 +401,26 @@ pub async fn build_router(
         )
         .with_state(container_state);
 
+    // 图形远程桌面（VNC / RDP）：与 SSH 同构的两个子 router。
+    // 开会话（REST）叠 auth / authz；WS 中继不叠，靠一次性票据（绑定 user/session/target/protocol）。
+    let desktop_state = std::sync::Arc::new(desktop_routes::DesktopRouterState {
+        tickets: desktop_ticket::store(),
+    });
+    let desktop_open_router = Router::new()
+        .route(
+            "/api/ops/desktop/sessions",
+            post(desktop_routes::open_session),
+        )
+        .with_state(desktop_state.clone())
+        .layer(middleware::from_fn(authz::authz_middleware))
+        .layer(middleware::from_fn(auth_middleware));
+    let desktop_ws_router = Router::new()
+        .route(
+            "/api/ops/desktop/sessions/{sessionId}/ws",
+            get(desktop_routes::session_ws),
+        )
+        .with_state(desktop_state);
+
     // 运维终端 SFTP 下载流：浏览器原生下载带不了 Authorization 头，
     // 因此**不叠** auth / authz 中间件，改由一次性票据（`sftp_ticket`）鉴权。
     // 票据里带 schema，handler 用 `database::with_schema` 显式还原租户上下文。
@@ -416,6 +440,8 @@ pub async fn build_router(
         .merge(ssh_ws_router)
         .merge(container_open_router)
         .merge(container_ws_router)
+        .merge(desktop_open_router)
+        .merge(desktop_ws_router)
         .merge(sftp_download_router);
 
     if let Some(extra) = extra_routes {
@@ -874,6 +900,34 @@ fn create_router(pool: sqlx::PgPool) -> Router {
             post(sftp_routes::create_download_ticket),
         )
         .route("/api/ops/ssh/file-ops", get(sftp_routes::list_file_ops))
+        // 图形远程桌面（VNC / RDP）：8 条 REST
+        // 注：「开会话」与 WS 中继需要票据状态，在 build_router 里单独装配
+        .route(
+            "/api/ops/desktop/targets",
+            get(desktop_routes::list_targets).post(desktop_routes::create_target),
+        )
+        .route(
+            "/api/ops/desktop/targets/test",
+            post(desktop_routes::probe_draft),
+        )
+        .route(
+            "/api/ops/desktop/targets/{id}",
+            get(desktop_routes::get_target)
+                .put(desktop_routes::update_target)
+                .delete(desktop_routes::delete_target),
+        )
+        .route(
+            "/api/ops/desktop/targets/{id}/probe",
+            post(desktop_routes::probe_target),
+        )
+        .route(
+            "/api/ops/desktop/sessions",
+            get(desktop_routes::list_sessions),
+        )
+        .route(
+            "/api/ops/desktop/sessions/{sessionId}",
+            delete(desktop_routes::close_session),
+        )
         // 上传：原始字节流，必须关掉默认 body 上限（由 SSH_SFTP_MAX_UPLOAD_BYTES 兜住）
         .route(
             "/api/ops/ssh/targets/{id}/files/upload",
