@@ -2,7 +2,7 @@
 
 > 关联文档：[`SSH终端实施方案.md`](./SSH终端实施方案.md)（本方案是其 §0.2「SFTP / 文件上传下载 → P2」的落地稿，沿用其分层、凭证加密、主机指纹、审计与菜单口径）、[`SSH网络监控与远程Kill进程设计方案.md`](./SSH网络监控与远程Kill进程设计方案.md)（同构的「加一条能力 + 一个权限点 + 一个按钮」范式）、[`../大文件分片上传与断点续传设计.md`](../大文件分片上传与断点续传设计.md)（P4 分片续传沿用其 init/chunk/complete 协议形状）
 > 落地形态：在现有 `assets-platform` 上增量扩展；新增 1 张审计表、8 条受保护 REST + 1 条票据下载流、1 个前端页面，**不改** `ops_ssh_target` / `ops_ssh_session` 任何列（P4 才考虑加 `sftp_enabled`）
-> 状态：已实施（P1 浏览 / 下载 / 上传 / 目录与删除最小闭环）· 更新日期：2026-12-07
+> 状态：已实施（P1 浏览 / 下载 / 上传 / 目录与删除最小闭环 + 终端页入口按钮 + 文件属性弹窗）· 更新日期：2026-12-08
 
 ---
 
@@ -22,7 +22,7 @@
 
 | 不做 | 归属 |
 |---|---|
-| 分片 / 断点续传、Range 下载、断线重试 | P4（上传已预留 `offset` 参数） |
+| 分片 / 断点续传、Range 下载、断线重试 | P4（`offset` **尚未**接到 api / service：`SftpUploadQuery` 与 `upload_start` 都没有该参数，只有 `SftpClient::open_write(path, offset, truncate)` 支持） |
 | 递归删除目录、目录打包下载（zip 流） | P4 |
 | `chmod` / `chown` / 在线文本编辑 | P4 |
 | 本地磁盘 ↔ 远端目录双栏拖拽、文件夹整体上传 | P4 |
@@ -398,7 +398,8 @@ pub fn store() -> &'static DownloadTicketStore;   // 进程级单例
 |---|---|
 | `src/services/sftpService.ts` | 8 个 JSON 命令 + 下载票据封装 + `uploadSftpFile`（XHR 进度、401 续期照 `uploadService.ts`、返回 `abort()`） |
 | `src/hooks/useSftpBrowser.ts` | 当前 target / path / entries / loading / error / 排序 / 刷新 / 导航（`open` / `goUp`） |
-| `src/components/Ops/SftpBrowserPanel.tsx` | 面包屑 + 工具栏（上级 / 刷新 / 新建目录 / 上传 / 隐藏文件）+ 列表 + 行操作（下载 / 重命名 / 删除）+ 上传进度条（上传队列当前内联在此组件，P4 如需多任务再加 `useSftpTransfer`） |
+| `src/components/Ops/SftpBrowserPanel.tsx` | 面包屑 + 工具栏（上级 / 刷新 / 新建目录 / 上传 / 隐藏文件）+ 列表 + 行操作（属性 / 下载 / 重命名 / 删除）+ 上传进度条（上传队列当前内联在此组件，P4 如需多任务再加 `useSftpTransfer`） |
+| `src/app/ops/terminal/page.tsx` | 工具栏「SFTP 文件」入口按钮 → `/ops/sftp?target=<当前选中主机>`（方案 §2 D4 / §14） |
 | `src/app/ops/sftp/page.tsx` | 页面骨架：左主机列表（复用 `getSshTargets`）+ 右浏览器 + 文件操作记录（`getSftpFileOps`）+ `?target=` 深链 |
 | `src/tests/services/sftpService.test.ts` | 命令名 ↔ 路由契约、路径编码、上传 URL / 头构造、票据下载 URL |
 | `src/utils/adapters/httpAdapter.ts` | `COMMAND_ROUTE_MAP` 登记 8 个命令（`upload_sftp_file` 只作契约登记，实际走 XHR 拿进度） |
@@ -441,7 +442,8 @@ pub fn store() -> &'static DownloadTicketStore;   // 进程级单例
 - `cargo test -p api authz`：`ROUTE_PERMS × SERVICE_FORBIDDEN_ROUTES × PUBLIC_ROUTES_DECL` 自洽（含新增 8 + 1 条）。
 - `cargo test -p api sftp`：票据单次消费 / 过期 / 主机不匹配 / 未知票据；`content_disposition` 的 RFC 5987 编码（中文名 / 纯 ASCII）。
 - `pnpm --filter web exec tsc --noEmit` + `jest sftpService`（命令 ↔ 路由契约、路径编码、上传 URL / 头）。
-- 手工验收：目录浏览（符号链接 / 隐藏文件 / 中文名）→ 上传（1MB / 200MB / 断网中断）→ 下载（1GB，观察浏览器直下）→ 覆盖确认 → 新建 / 重命名 / 删除 → 非空目录删除报 409 → 未启用 sftp 的主机报友好错误 → 无权限账号按钮不可见 → 审计列表有记录 → 客户端断开后审计为 `aborted`。
+- 手工验收：目录浏览（符号链接 / 隐藏文件 / 中文名）→ 上传（1MB / 200MB / 断网中断）→ 下载（1GB，观察浏览器直下）→ 覆盖确认 → 新建 / 重命名 / 删除 → 行内「属性」弹窗（符号链接取目标属性）→ 非空目录删除报 409 → 未启用 sftp 的主机报友好错误 → 无权限账号按钮不可见 → 审计列表有记录 → 客户端断开后审计为 `aborted`。
+- 入口验收：`/ops/terminal` 工具栏「SFTP 文件」按钮 → 选中主机时跳 `/ops/sftp?target=<id>` 并自动选中该主机；未选中时跳 `/ops/sftp`。
 
 ---
 
@@ -457,7 +459,7 @@ pub fn store() -> &'static DownloadTicketStore;   // 进程级单例
 mkdir / rename / delete（批量、非空目录 409）+ 文件操作记录 UI + 按钮 187–189、192。
 
 ### P4 增强（可选）
-分片续传（`offset` 已预留 + init/complete 形状照大文件分片上传文档）、Range 下载、递归删除、打包下载、`chmod`、`sftp_enabled` 列、小文件在线编辑、`fs_info` 配额展示、多任务上传队列（`useSftpTransfer` + `SftpTransferList`）。
+分片续传（先给 `SftpUploadQuery` / `upload_start` 补 `offset`，init/complete 形状照大文件分片上传文档）、Range 下载、递归删除、打包下载、`chmod`、`sftp_enabled` 列、小文件在线编辑、`fs_info` 配额展示（已提前实现）、多任务上传队列（`useSftpTransfer` + `SftpTransferList`）。
 
 
 ---

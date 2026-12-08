@@ -9,6 +9,7 @@
  * 交互约定（方案 §9）：
  * - 下载 → 换票据 + 浏览器原生下载（大文件不占 JS 内存）；
  * - 上传 → XHR（进度条），覆盖前二次确认；
+ * - 属性 → `stat` 接口（菜单 186 `ssh:sftp:list`）弹窗展示完整元数据，跟随符号链接；
  * - 删除 → 目录需勾选「允许删除空目录」，非空目录后端返回 409。
  */
 
@@ -20,8 +21,10 @@ import {
     Badge,
     Breadcrumbs,
     Button,
+    Center,
     Checkbox,
     Group,
+    Loader,
     Modal,
     Progress,
     ScrollArea,
@@ -37,6 +40,7 @@ import {
     IconArrowUp,
     IconDownload,
     IconFolderPlus,
+    IconInfoCircle,
     IconPencil,
     IconRefresh,
     IconTrash,
@@ -47,6 +51,7 @@ import {
     createSftpDir,
     deleteSftpFiles,
     downloadSftpFile,
+    getSftpFileStat,
     renameSftpFile,
     uploadSftpFile,
     type SftpEntryView,
@@ -82,6 +87,14 @@ function formatTime(ms: number | null): string {
 
 function describeError(err: unknown): string {
     return err instanceof Error ? err.message : '请求失败';
+}
+
+/** 条目类型的人类可读名称（属性弹窗用） */
+function describeKind(entry: SftpEntryView): string {
+    if (entry.is_dir) return entry.is_symlink ? '目录（符号链接）' : '目录';
+    if (entry.is_symlink) return '符号链接';
+    if (entry.kind === 'file') return '文件';
+    return '其他';
 }
 
 /** 面包屑路径段（`/opt/app` → `/` → `opt` → `app`） */
@@ -123,6 +136,11 @@ export default function SftpBrowserPanel({ targetId }: Props) {
     const [uploading, setUploading] = useState<{ name: string; percent: number } | null>(null);
     const [overwrite, setOverwrite] = useState(true);
 
+    // 属性（菜单 186，权限点 ssh:sftp:list）
+    const [statTarget, setStatTarget] = useState<SftpEntryView | null>(null);
+    const [statDetail, setStatDetail] = useState<SftpEntryView | null>(null);
+    const [statBusy, setStatBusy] = useState(false);
+
     const currentPath = data?.path ?? '/';
 
     const handleDownload = useCallback(
@@ -132,6 +150,27 @@ export default function SftpBrowserPanel({ targetId }: Props) {
                 notifications.show({ color: 'teal', message: `已开始下载 ${entry.name}` });
             } catch (err) {
                 notifications.show({ color: 'red', title: '下载失败', message: describeError(err) });
+            }
+        },
+        [targetId],
+    );
+
+    const handleShowStat = useCallback(
+        async (entry: SftpEntryView) => {
+            setStatTarget(entry);
+            setStatDetail(null);
+            try {
+                setStatBusy(true);
+                // follow = true：符号链接取最终目标的属性（与列表展示口径一致）
+                setStatDetail(await getSftpFileStat(targetId, entry.path, true));
+            } catch (err) {
+                notifications.show({
+                    color: 'red',
+                    title: '读取属性失败',
+                    message: describeError(err),
+                });
+            } finally {
+                setStatBusy(false);
             }
         },
         [targetId],
@@ -249,6 +288,23 @@ export default function SftpBrowserPanel({ targetId }: Props) {
         </Anchor>
     ));
 
+    /** 属性面板展示行：先用列表数据兜底，`stat` 返回后覆盖为权威值 */
+    const statView = statDetail ?? statTarget;
+    const statRows: [string, string][] = statView
+        ? [
+              ['名称', statView.name],
+              ['路径', statView.path],
+              ['类型', describeKind(statView)],
+              ['大小', statView.is_dir
+                  ? '-'
+                  : `${formatSize(statView.size)}（${statView.size} 字节）`],
+              ['权限', statView.mode_text ?? (statView.mode === null ? '-' : String(statView.mode))],
+              ['UID / GID', `${statView.uid ?? '-'} / ${statView.gid ?? '-'}`],
+              ['属主 / 属组', `${statView.owner ?? '-'} / ${statView.group ?? '-'}`],
+              ['修改时间', formatTime(statView.modified_ms)],
+          ]
+        : [];
+
     return (
         <Stack gap="sm">
             <Group justify="space-between" wrap="wrap">
@@ -319,7 +375,7 @@ export default function SftpBrowserPanel({ targetId }: Props) {
                             <Table.Th w={110}>权限</Table.Th>
                             <Table.Th w={110}>属主</Table.Th>
                             <Table.Th w={150}>修改时间</Table.Th>
-                            <Table.Th w={130}>操作</Table.Th>
+                            <Table.Th w={170}>操作</Table.Th>
                         </Table.Tr>
                     </Table.Thead>
                     <Table.Tbody>
@@ -368,6 +424,16 @@ export default function SftpBrowserPanel({ targetId }: Props) {
                                 </Table.Td>
                                 <Table.Td>
                                     <Group gap={2} wrap="nowrap">
+                                        <Tooltip label="属性">
+                                            <ActionIcon
+                                                size="sm"
+                                                variant="subtle"
+                                                aria-label="属性"
+                                                onClick={() => void handleShowStat(entry)}
+                                            >
+                                                <IconInfoCircle size={14} />
+                                            </ActionIcon>
+                                        </Tooltip>
                                         {!entry.is_dir && (
                                             <Tooltip label="下载">
                                                 <ActionIcon
@@ -495,6 +561,52 @@ export default function SftpBrowserPanel({ targetId }: Props) {
                         </Button>
                     </Group>
                 </Stack>
+            </Modal>
+
+            <Modal
+                opened={statTarget !== null}
+                onClose={() => {
+                    setStatTarget(null);
+                    setStatDetail(null);
+                }}
+                title="文件属性"
+                size="lg"
+            >
+                {statBusy ? (
+                    <Center py="md">
+                        <Loader size="sm" />
+                    </Center>
+                ) : (
+                    <Table withRowBorders={false} verticalSpacing={4}>
+                        <Table.Tbody>
+                            {statRows.map(([label, value]) => (
+                                <Table.Tr key={label}>
+                                    <Table.Td w={120}>
+                                        <Text size="xs" c="dimmed">
+                                            {label}
+                                        </Text>
+                                    </Table.Td>
+                                    <Table.Td>
+                                        <Text size="sm" style={{ wordBreak: 'break-all' }}>
+                                            {value}
+                                        </Text>
+                                    </Table.Td>
+                                </Table.Tr>
+                            ))}
+                        </Table.Tbody>
+                    </Table>
+                )}
+                <Group justify="flex-end" mt="sm">
+                    <Button
+                        variant="default"
+                        onClick={() => {
+                            setStatTarget(null);
+                            setStatDetail(null);
+                        }}
+                    >
+                        关闭
+                    </Button>
+                </Group>
             </Modal>
         </Stack>
     );
