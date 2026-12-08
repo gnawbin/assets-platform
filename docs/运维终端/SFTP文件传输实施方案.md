@@ -2,7 +2,7 @@
 
 > 关联文档：[`SSH终端实施方案.md`](./SSH终端实施方案.md)（本方案是其 §0.2「SFTP / 文件上传下载 → P2」的落地稿，沿用其分层、凭证加密、主机指纹、审计与菜单口径）、[`SSH网络监控与远程Kill进程设计方案.md`](./SSH网络监控与远程Kill进程设计方案.md)（同构的「加一条能力 + 一个权限点 + 一个按钮」范式）、[`../大文件分片上传与断点续传设计.md`](../大文件分片上传与断点续传设计.md)（P4 分片续传沿用其 init/chunk/complete 协议形状）
 > 落地形态：在现有 `assets-platform` 上增量扩展；新增 1 张审计表、8 条受保护 REST + 1 条票据下载流、1 个前端页面，**不改** `ops_ssh_target` / `ops_ssh_session` 任何列（P4 才考虑加 `sftp_enabled`）
-> 状态：已实施（P1 浏览 / 下载 / 上传 / 目录与删除最小闭环 + 终端页入口按钮 + 文件属性弹窗）· 更新日期：2026-12-08
+> 状态：已实施（P1 浏览 / 下载 / 上传 / 目录与删除最小闭环 + 终端页入口按钮 + 文件属性弹窗）；**未完成项（U1–U10）与验证待补（V1–V4）见 [§12.1](#121-未完成清单2026-12-08-复核逐项带代码证据)** · 更新日期：2026-12-08
 
 ---
 
@@ -29,6 +29,8 @@
 | 复用终端会话的「同一连接多通道复用」 | 不做（见 §2 D1） |
 | SFTP 作为服务端（被人连）、SCP 回退 | 不做 |
 | 远端目录沙箱（chroot 到某根目录） | 不做（远端 sshd 的 OS 权限即边界，见 §10） |
+
+> 上表「归属 P4」的条目并非全部待办：各项落地状态、代码证据与落地要点见 **§12.1 未完成清单**（`fs_info` 配额展示已提前实现）。
 
 ### 0.3 验收口径（DoD）
 
@@ -444,6 +446,7 @@ pub fn store() -> &'static DownloadTicketStore;   // 进程级单例
 - `pnpm --filter web exec tsc --noEmit` + `jest sftpService`（命令 ↔ 路由契约、路径编码、上传 URL / 头）。
 - 手工验收：目录浏览（符号链接 / 隐藏文件 / 中文名）→ 上传（1MB / 200MB / 断网中断）→ 下载（1GB，观察浏览器直下）→ 覆盖确认 → 新建 / 重命名 / 删除 → 行内「属性」弹窗（符号链接取目标属性）→ 非空目录删除报 409 → 未启用 sftp 的主机报友好错误 → 无权限账号按钮不可见 → 审计列表有记录 → 客户端断开后审计为 `aborted`。
 - 入口验收：`/ops/terminal` 工具栏「SFTP 文件」按钮 → 选中主机时跳 `/ops/sftp?target=<id>` 并自动选中该主机；未选中时跳 `/ops/sftp`。
+- 本轮复核状态（2026-12-08）：上述前端 `tsc --noEmit` / `jest`、后端 `cargo test` 与手工验收**尚未实跑**（构建环境未装 `node_modules`、无真实 SFTP 目标机），逐项记录见 §12.1「（2）验证待补」。
 
 ---
 
@@ -460,6 +463,40 @@ mkdir / rename / delete（批量、非空目录 409）+ 文件操作记录 UI + 
 
 ### P4 增强（可选）
 分片续传（先给 `SftpUploadQuery` / `upload_start` 补 `offset`，init/complete 形状照大文件分片上传文档）、Range 下载、递归删除、打包下载、`chmod`、`sftp_enabled` 列、小文件在线编辑、`fs_info` 配额展示（已提前实现）、多任务上传队列（`useSftpTransfer` + `SftpTransferList`）。
+
+### 12.1 未完成清单（2026-12-08 复核，逐项带代码证据）
+
+> 口径：只列「文档要求 / 已规划但代码里没有」的项，每条给出**当前证据**与**落地要点**，下次复核不必再翻代码。
+> P1–P3 已闭环（含 `/ops/terminal` 入口按钮、行内文件属性弹窗）；下表除「验证待补」外均属 P4 增强。
+
+#### （1）功能缺失
+
+| # | 未完成项 | 证据（现状） | 落地要点 / 依赖 |
+|---|---|---|---|
+| U1 | **上传 `offset` 未接到 api / service** | `SftpUploadQuery` 只有 `path` / `overwrite`（`api/src/sftp_routes.rs:78-84`）；`upload_start(user_id, target_id, raw_path, overwrite, client_ip)` 无 `offset`（`service/src/sftp_service.rs:1130-1136`）。底层已支持：`SftpClient::open_write(path, offset, truncate)`（`remote-shell/src/sftp.rs:245-262`） | 一切分片 / 续传的前置；先定语义（续写目标文件 vs 跨请求复用临时文件），再决定临时文件 + `posix_rename` 的原子替换是否保留 |
+| U2 | **分片 / 断点续传**（init / chunk / complete） | 无任何 chunk 路由；上传仍是「单请求原始流 → 一次性写临时文件」（同 U1 证据） | 依赖 U1；协议形状照 `../大文件分片上传与断点续传设计.md`；**不复用** `upload:*` 权限点 |
+| U3 | **Range 下载 / 断点续传下载** | `download_open` 固定 `open_read(&path, 0)`（`sftp_service.rs:1271`）；`download_file` 不读 `Range` 头，恒 200 + 全量 `Content-Length`（`api/src/sftp_routes.rs:317-373`） | 解析 `Range: bytes=start-end` → `open_read(path, start)` + 206 / `Content-Range` / `Accept-Ranges`；`PUBLIC_ROUTES_DECL` 已登记该 GET，无需加菜单 |
+| U4 | **递归删除目录** | `delete` 显式 409「当前版本不支持递归删除」（`sftp_service.rs:927`） | 需要「先列目录后删」的深度优先实现 + 递归深度 / 条目数上限（防误删与超时）；前端删除弹窗文案（`SftpBrowserPanel.tsx:546-548`）同步改 |
+| U5 | **目录打包下载（zip 流）** | `download_open` 对目录直接 409「请先打包，见 P4」（`sftp_service.rs:1253-1255`） | 服务端边读边压 → `Body::from_stream`；`Content-Length` 未知时去掉该头、保持 chunked |
+| U6 | **`chmod` / `chown`** | `remote-shell` 无 setstat / set_metadata 类 API（`SftpClient` 仅 `create_dir` / `rename` / `remove_*` / `open_*` / `stat` / `fs_stat`） | 新增 `SftpClient::set_metadata`；权限点建议复用 `ssh:sftp:write`，若新增 `ssh:sftp:chmod` 则按 §8 三表 + 菜单逐字登记 |
+| U7 | **`ops_ssh_target.sftp_enabled` 列**（单机禁传） | 未加列；全仓只有编译期开关 `remote_shell::sftp_enabled()`（`remote-shell/src/lib.rs:35-39`） | 按 §4.2 附加式加列（`ADD COLUMN IF NOT EXISTS … DEFAULT 1`）+ `open_client` 早退 + 列表页禁用入口 |
+| U8 | **小文件在线文本编辑** | 前端无编辑器；后端无「读文本 / 写回」接口 | 建议限大小（如 ≤ 256 KiB）+ UTF-8 校验；写回仍走临时文件 + `posix_rename` |
+| U9 | **多任务上传队列**（`useSftpTransfer` + `SftpTransferList`） | 全仓无这两个文件；上传状态内联在 `SftpBrowserPanel`（单任务 + `abort()`） | 从面板抽出队列 hook，保留「覆盖确认 / 进度 / 中断」三件套；审计侧无需改（每次上传已有独立 `op_id`） |
+| U10 | **本地 ↔ 远端双栏拖拽、文件夹整体上传** | 无 | 依赖 U2（文件夹 = 多文件 + 目录树）；拖拽可用 `@mantine/dropzone`（`apps/web/package.json` 已依赖） |
+
+#### （2）验证待补（DoD 未闭合，非功能缺失）
+
+| # | 项 | 现状 |
+|---|---|---|
+| V1 | `pnpm --filter web exec tsc --noEmit` | 本轮环境未安装 `node_modules`（`apps/web/node_modules/.bin` 不存在）且 npm 走公网被拒（`EPERM`），**未实跑** |
+| V2 | `pnpm --filter web exec jest sftpService / httpAdapter` | 同上未跑；本轮已把 8 条 SFTP 命令补进 `httpAdapter.test.ts` 的 HTTP-only 清单，并新增「映射表 ↔ 清单成对登记」断言 |
+| V3 | `cargo test -p remote-shell` / `-p service sftp` / `-p api sftp` / `-p api authz` | 用例均在仓库（`sftp_service.rs` 9 条、`sftp_ticket.rs` 5 条、`sftp_routes.rs` 2 条 `content_disposition`），本轮未编译验证 |
+| V4 | §11 手工验收（1GB 直下 / 断网中断记 `aborted` / 非空目录 409 / 未开 `Subsystem sftp` 的友好错误） | 需真实 SFTP 目标机，未执行 |
+
+#### （3）明确「不做」（非待办，避免被当成遗漏）
+
+- 复用终端会话的「同一连接多通道复用」、进程内连接池：见 §2 D1，`open_client` 保持「一请求一连接」。
+- SFTP 作为服务端（被人连）、SCP 回退、远端目录沙箱（chroot）：见 §0.2 与 §10 非目标。
 
 
 ---
