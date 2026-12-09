@@ -564,15 +564,17 @@ INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, or
 SELECT 312, '重置密码', 43, NULL, NULL, NULL, 4, true, 'system:user:reset', 3, true, NULL, 'POST', '/api/users/{id}/reset-password', 1, NOW(), NULL, NULL, 0
 WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 312);
 
--- 幂等修正老库：历史版本把上述 4 个按钮写在 240–243 上。这里只清理
--- 「menu_type = 3 且 perms 以 system:user: 开头」的行——即那 4 个旧按钮本身，
--- 绝不会碰到任务中心（menu_type = 2 / perms 为 NULL 或 knowledge:*）。
--- 清理后，后续 init_public_default_data 即可把任务中心插入 240–243；
--- 若库里 240–243 已经是任务中心，本句匹配不到任何行，属空操作。
-DELETE FROM public.sys_menu
-WHERE id IN (240, 241, 242, 243)
-  AND menu_type = 3
-  AND perms LIKE 'system:user:%';
+-- 老库说明（2026-12-09 改为「非破坏」）：
+--   历史上这 4 个按钮写在 240–243 上。现在 240–243 归「任务中心」，
+--   但**本脚本不再删除任何行**（避免任何破坏性语句）。
+--   按启动规则「库已存在则跳过初始化」，存量库根本不会执行到这里，
+--   因此老库保持原样（用户管理按钮仍在 240–243，功能不受影响）。
+--   若确实要在存量库上统一 id，请手工执行（先备份）：
+--     UPDATE public.sys_menu SET id = 309 WHERE id = 240 AND perms = 'system:user:add';
+--     UPDATE public.sys_menu SET id = 310 WHERE id = 241 AND perms = 'system:user:edit';
+--     UPDATE public.sys_menu SET id = 311 WHERE id = 242 AND perms = 'system:user:delete';
+--     UPDATE public.sys_menu SET id = 312 WHERE id = 243 AND perms = 'system:user:reset';
+--     UPDATE public.sys_role_menu SET menu_id = menu_id + 69 WHERE menu_id IN (240,241,242,243);
 
 INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
 SELECT 244, '分配用户角色', 43, NULL, NULL, NULL, 5, true, 'system:user:assign', 3, true, NULL, 'POST', '/api/users/{id}/roles', 1, NOW(), NULL, NULL, 0

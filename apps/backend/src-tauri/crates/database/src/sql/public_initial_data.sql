@@ -3811,13 +3811,42 @@ WHERE m.id IN (240, 241, 242, 243)
   );
 
 -- ==============================
+-- 用户管理按钮（309–312）同样分配给「所有已有角色」（幂等）
+-- 说明：240–243 归还任务中心后，原「新增用户 / 编辑用户 / 删除用户 / 重置密码」
+--       迁到 309–312（见 public_migration.sql），这里补上角色授权，
+--       否则非超管角色看不到这些按钮。
+-- ==============================
+INSERT INTO public.sys_role_menu (id, role_id, menu_id, created_by, created_at, deleted)
+SELECT (
+        SELECT COALESCE(MAX(id), 1000)
+        FROM public.sys_role_menu
+    ) + row_number() OVER (ORDER BY r.id, m.id),
+    r.id, m.id, 1, NOW(), 0
+FROM public.sys_role r
+CROSS JOIN public.sys_menu m
+WHERE m.id IN (309, 310, 311, 312)
+  AND NOT EXISTS (
+      SELECT 1
+      FROM public.sys_role_menu rm
+      WHERE rm.role_id = r.id
+        AND rm.menu_id = m.id
+        AND (rm.deleted IS NULL OR rm.deleted = 0)
+  );
+
+-- ==============================
 -- 【全量基线补齐 · 2026-12-09】以下为原 public_migration.sql 中的菜单/权限点种子，
 -- 并入本文件后，新库只跑 public_initial_data.sql 即可得到完整菜单与权限点。
 -- 存量库仍由 public_migration.sql 重复执行（两侧都是 NOT EXISTS 幂等，谁先跑结果一致）。
 -- ✅ 已修正（2026-12-09）：sys_menu.id 240–243 统一归「任务中心 / 发起解析任务 / 任务列表 /
 --    任务进度查询」（本文件下方即这组定义）；原先占用这批 id 的「新增用户 / 编辑用户 /
---    删除用户 / 重置密码」已改到 309–312（见 public_migration.sql），并在那里幂等清理
---    老库遗留的 240–243 用户管理按钮。
+--    删除用户 / 重置密码」已改到 309–312（见 public_migration.sql）。
+--    注意：按「库已存在则跳过初始化」的新规则，**存量库不会自动执行本文件的 id 迁移**；
+--    如需在存量库上统一，请手工执行（谨慎，先备份）：
+--      UPDATE public.sys_menu SET id = 309 WHERE id = 240 AND perms = 'system:user:add';
+--      UPDATE public.sys_menu SET id = 310 WHERE id = 241 AND perms = 'system:user:edit';
+--      UPDATE public.sys_menu SET id = 311 WHERE id = 242 AND perms = 'system:user:delete';
+--      UPDATE public.sys_menu SET id = 312 WHERE id = 243 AND perms = 'system:user:reset';
+--      UPDATE public.sys_role_menu SET menu_id = menu_id + 69 WHERE menu_id IN (240,241,242,243);
 -- ==============================
 
 -- ==============================
