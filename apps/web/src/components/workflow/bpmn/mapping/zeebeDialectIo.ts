@@ -6,9 +6,14 @@
  *
  * 为什么不用画布上的 modeler 实例做转换：那样会把 `zeebe:*` 写进用户正在编辑的图，
  * 触发 dirty 并影响后续保存。这里对导出的 XML 副本做一次性转换，画布状态保持干净。
+ *
+ * 注意：`bpmn-moddle@10` 是纯 ESM 且**只有具名导出**
+ * （`dist/index.js`: `export { SimpleBpmnModdle as BpmnModdle }`），没有 default export；
+ * 写成 `import BpmnModdle from 'bpmn-moddle'` 能通过类型检查，但会让 Turbopack 报
+ * 「Export default doesn't exist in target module」。请勿改回默认导入。
  */
 
-import BpmnModdle from 'bpmn-moddle';
+import { BpmnModdle } from 'bpmn-moddle';
 
 import type { BpmnDialect, ValidationIssue } from '../types';
 import { assetsModdle } from '../moddle/assetsModdle';
