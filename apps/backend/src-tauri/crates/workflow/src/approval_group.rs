@@ -10,15 +10,16 @@ use crate::types::{
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::collections::HashMap;
-use uuid::Uuid;
 
 /// 审批组数据库行 + 实时票数。
 #[derive(Debug, Clone)]
 pub struct GroupRow {
     pub id: i64,
     pub execution_id: i64,
-    pub instance_id: Uuid,
-    pub engine_task_id: Uuid,
+    /// 引擎实例键（`TEXT`：bpmninja 写 UUID 串，Camunda 8 写 int64 串）
+    pub instance_id: String,
+    /// 引擎任务键（同上）
+    pub engine_task_id: String,
     pub node_id: String,
     pub approval_type: String,
     pub reject_action: String,
@@ -40,8 +41,8 @@ impl GroupRow {
 /// 确保审批组行存在（按 engine_task_id 幂等）。
 pub async fn ensure_group(
     execution_id: i64,
-    instance_id: Uuid,
-    engine_task_id: Uuid,
+    instance_id: &str,
+    engine_task_id: &str,
     node_id: &str,
     plan: &ApprovalGroupPlan,
 ) -> Result<GroupRow, String> {
@@ -81,14 +82,14 @@ pub async fn ensure_group(
 }
 
 /// 按引擎任务 ID 读取审批组。
-pub async fn load_group(engine_task_id: Uuid) -> Result<Option<GroupRow>, String> {
+pub async fn load_group(engine_task_id: &str) -> Result<Option<GroupRow>, String> {
     let pool = database::get_read_pool().map_err(|e| format!("获取数据库连接失败: {e}"))?;
     load_group_from(&pool, engine_task_id).await
 }
 
 async fn load_group_from(
     pool: &sqlx::PgPool,
-    engine_task_id: Uuid,
+    engine_task_id: &str,
 ) -> Result<Option<GroupRow>, String> {
     let prefix = database::schema_prefix();
     let sql = format!(
@@ -147,7 +148,7 @@ async fn build_group_row(
 }
 
 /// 审批人是否已经投票。
-pub async fn has_voted(engine_task_id: Uuid, user_id: i64) -> Result<bool, String> {
+pub async fn has_voted(engine_task_id: &str, user_id: i64) -> Result<bool, String> {
     let pool = database::get_read_pool().map_err(|e| format!("获取数据库连接失败: {e}"))?;
     let prefix = database::schema_prefix();
     let sql = format!(
@@ -170,8 +171,8 @@ pub async fn has_voted(engine_task_id: Uuid, user_id: i64) -> Result<bool, Strin
 /// 返回 `(结果, 最终是否通过)`；`None` 表示仍在等待其他成员。
 pub async fn submit_vote(
     execution_id: i64,
-    instance_id: Uuid,
-    engine_task_id: Uuid,
+    instance_id: &str,
+    engine_task_id: &str,
     node_id: &str,
     user_id: i64,
     variables: &HashMap<String, Value>,
@@ -351,7 +352,7 @@ fn decide_status(
 }
 
 /// 读取审批组全部投票，用于写入流程变量 `approval_votes`。
-pub async fn list_votes(engine_task_id: Uuid) -> Result<Vec<Value>, String> {
+pub async fn list_votes(engine_task_id: &str) -> Result<Vec<Value>, String> {
     let pool = database::get_read_pool().map_err(|e| format!("获取数据库连接失败: {e}"))?;
     let prefix = database::schema_prefix();
     let sql = format!(
@@ -382,7 +383,7 @@ pub async fn list_votes(engine_task_id: Uuid) -> Result<Vec<Value>, String> {
 /// 构造审批组待办（供 `list_pending_tasks` 使用）。
 pub fn group_pending_task(
     group: &GroupRow,
-    task_id: Uuid,
+    task_id: &str,
     user: &ApprovalMember,
     has_voted: bool,
 ) -> PendingWorkflowTask {

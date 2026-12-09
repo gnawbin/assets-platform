@@ -4,11 +4,9 @@
 //! 最新的节点时间线与等待中的审批任务。投影只读引擎状态，不修改引擎。
 
 use crate::service::WorkflowManager;
-use crate::types::map_instance_state;
 use chrono::Utc;
 use serde_json::{json, Value};
 use sqlx::Row;
-use uuid::Uuid;
 
 /// 追加或更新一个节点的执行结果（按 `node_id` 幂等）。
 ///
@@ -121,10 +119,11 @@ pub async fn sync_execution(execution_id: &str) -> Result<(), String> {
     let Some(row) = row else {
         return Ok(());
     };
-    let instance_id: Option<Uuid> = row
+    let instance_ref: Option<String> = row
         .try_get("engine_instance_id")
         .map_err(|e| format!("读取 engine_instance_id 失败: {e}"))?;
-    let Some(instance_id) = instance_id else {
+    // 列已是 TEXT（P2）：bpmninja 写入 UUID 串，Camunda 8 写 int64 串。
+    let Some(instance_ref) = instance_ref.filter(|value| !value.trim().is_empty()) else {
         return Ok(());
     };
     let current_status: String = row.try_get("status").unwrap_or_default();
@@ -136,47 +135,43 @@ pub async fn sync_execution(execution_id: &str) -> Result<(), String> {
     let manager = WorkflowManager::global()?;
     let runtime = manager.runtime(&schema).await?;
 
+    // P4：读路径统一走引擎端口，不再直接依赖 `engine_core` 的状态 / 任务类型
     let state = runtime
-        .engine
-        .get_instance_state(instance_id)
+        .engine_port
+        .get_instance(&instance_ref)
         .await
         .map_err(|e| format!("读取流程实例状态失败: {e}"))?;
-    let mapped = map_instance_state(&state);
-
-    let instance = runtime
-        .engine
-        .get_instance_details(instance_id)
-        .await
-        .map_err(|e| format!("读取流程实例失败: {e}"))?;
+    let status = state.status.as_str();
+    let bpmn_status = state.bpmn_status.as_str();
 
     let pending = runtime
-        .engine
-        .get_pending_user_tasks_enriched()
-        .await
+        .engine_port
+        .list_user_tasks()
+        .await?
         .into_iter()
-        .find(|task| task.instance_id == instance_id);
+        .find(|task| task.instance_id == instance_ref);
 
-    let waiting_task_id = pending.as_ref().map(|task| task.task_id.to_string());
+    let waiting_task_id = pending.as_ref().map(|task| task.task_id.clone());
     let current_node_id = pending
         .as_ref()
         .map(|task| task.node_id.clone())
-        .or_else(|| Some(instance.current_node.clone()).filter(|node| !node.is_empty()));
-    let agent_thread_id = instance
+        .or_else(|| state.current_node_id.clone());
+    let agent_thread_id = state
         .variables
         .get("agent_thread_id")
         .and_then(Value::as_str)
         .map(ToString::to_string);
-    let interrupt_payload = instance
+    let interrupt_payload = state
         .variables
         .get("agent_interrupt")
         .filter(|value| !value.is_null())
         .cloned();
-    let result_data = instance
+    let result_data = state
         .variables
         .get("result")
         .cloned()
-        .or_else(|| instance.variables.get("agent_output").cloned());
-    let finished = matches!(mapped.status, "success" | "failed");
+        .or_else(|| state.variables.get("agent_output").cloned());
+    let finished = matches!(status, "success" | "failed");
 
     let sql = format!(
         "UPDATE {}workflow_execution
@@ -198,8 +193,8 @@ pub async fn sync_execution(execution_id: &str) -> Result<(), String> {
     );
     sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(execution_id)
-        .bind(mapped.status)
-        .bind(mapped.bpmn_status)
+        .bind(status)
+        .bind(bpmn_status)
         .bind(current_node_id)
         .bind(waiting_task_id)
         .bind(agent_thread_id)
@@ -214,8 +209,8 @@ pub async fn sync_execution(execution_id: &str) -> Result<(), String> {
         tracing::info!(
             "工作流执行结束: execution_id={}, status={}, bpmn_status={}",
             execution_id,
-            mapped.status,
-            mapped.bpmn_status
+            status,
+            bpmn_status
         );
     }
     Ok(())

@@ -15707,6 +15707,7 @@ dependencies = [
  "chrono",
  "database",
  "engine-core",
+ "reqwest 0.13.5",
  "sandbox",
  "serde",
  "serde_json",

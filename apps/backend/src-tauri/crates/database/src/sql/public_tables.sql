@@ -309,3 +309,373 @@ COMMENT ON COLUMN public.sys_user_refresh_token.replaced_by IS '轮换后的新 
 CREATE INDEX IF NOT EXISTS idx_public_sys_user_refresh_token_user ON public.sys_user_refresh_token (user_id);
 
 CREATE INDEX IF NOT EXISTS idx_public_sys_user_refresh_token_family ON public.sys_user_refresh_token (family_id);
+
+-- ==============================
+-- 【全量基线补齐 · 2026-12-09】
+-- 以下表/函数原先只存在于增量脚本（public_migration.sql / knowledge_module_migration.sql /
+-- gateway_migration.sql），老库靠它们建；本基线文件补全后，**新建库只跑 public_tables.sql
+-- 即可得到完整 public 结构**。存量库升级仍由对应 migration 脚本负责。
+-- 全部 IF NOT EXISTS / CREATE OR REPLACE，重复执行安全。
+-- ==============================
+
+-- 9. 外部系统 API Key（原 public_migration.sql §9.1）
+--    key_hash = SHA-256(完整 key) 的十六进制，单向哈希；key_prefix 为明文定位段。
+--    主键由应用层 Snowflake 生成（utils::snowflake::next_id），不用 BIGSERIAL。
+CREATE TABLE IF NOT EXISTS public.sys_api_key (
+    id BIGINT PRIMARY KEY,
+    tenant_id BIGINT,
+    name VARCHAR(100) NOT NULL,
+    description VARCHAR(500),
+    key_prefix VARCHAR(32) NOT NULL,
+    key_hash CHAR(64) NOT NULL,
+    scopes TEXT[] NOT NULL DEFAULT '{}',
+    rate_limit_per_min INT NOT NULL DEFAULT 600,
+    expires_at TIMESTAMP WITH TIME ZONE,
+    last_used_at TIMESTAMP WITH TIME ZONE,
+    revoked_at TIMESTAMP WITH TIME ZONE,
+    created_by BIGINT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now(),
+    updated_by BIGINT,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT now(),
+    enable BOOLEAN NOT NULL DEFAULT TRUE,
+    deleted SMALLINT NOT NULL DEFAULT 0
+);
+
+COMMENT ON TABLE public.sys_api_key IS '外部系统 API Key（只存哈希，明文仅创建/轮换响应出现一次）';
+
+COMMENT ON COLUMN public.sys_api_key.tenant_id IS '所属租户（空表示 public 全局 key）';
+
+COMMENT ON COLUMN public.sys_api_key.key_prefix IS '定位段（明文，用于展示与日志定位，不参与校验）';
+
+COMMENT ON COLUMN public.sys_api_key.key_hash IS '完整 key 的 SHA-256 十六进制（等值查找，禁止可逆加密）';
+
+COMMENT ON COLUMN public.sys_api_key.scopes IS '权限点集合（必须 ⊆ 创建者当前权限，禁止 system:* 与 upload:*）';
+
+COMMENT ON COLUMN public.sys_api_key.rate_limit_per_min IS '每分钟请求数上限（默认 600）';
+
+COMMENT ON COLUMN public.sys_api_key.revoked_at IS '吊销时间（非空即失效，行保留用于审计）';
+
+CREATE UNIQUE INDEX IF NOT EXISTS uk_sys_api_key_hash ON public.sys_api_key (key_hash);
+
+CREATE INDEX IF NOT EXISTS idx_sys_api_key_tenant ON public.sys_api_key (tenant_id, enable, deleted);
+
+CREATE INDEX IF NOT EXISTS idx_sys_api_key_prefix ON public.sys_api_key (key_prefix);
+
+-- 10. OAuth 2.1 授权服务器（原 public_migration.sql §9.2）
+CREATE TABLE IF NOT EXISTS public.sys_oauth_client (
+    id BIGINT PRIMARY KEY,
+    client_id VARCHAR(64) NOT NULL,
+    client_name VARCHAR(100) NOT NULL,
+    client_secret_hash CHAR(64),
+    client_type SMALLINT NOT NULL DEFAULT 1,
+    redirect_uris TEXT[] NOT NULL DEFAULT '{}',
+    allowed_scopes TEXT[] NOT NULL DEFAULT '{}',
+    grant_types TEXT[] NOT NULL DEFAULT '{authorization_code,refresh_token}',
+    access_token_ttl INT NOT NULL DEFAULT 900,
+    refresh_token_ttl INT NOT NULL DEFAULT 2592000,
+    tenant_id BIGINT,
+    enable BOOLEAN NOT NULL DEFAULT TRUE,
+    deleted SMALLINT NOT NULL DEFAULT 0,
+    created_by BIGINT,
+    created_at TIMESTAMPTZ DEFAULT now(),
+    updated_by BIGINT,
+    updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uk_sys_oauth_client_id ON public.sys_oauth_client (client_id);
+
+CREATE INDEX IF NOT EXISTS idx_sys_oauth_client_tenant ON public.sys_oauth_client (tenant_id, enable, deleted);
+
+CREATE TABLE IF NOT EXISTS public.sys_oauth_code (
+    id BIGINT PRIMARY KEY,
+    code_hash CHAR(64) NOT NULL,
+    client_id VARCHAR(64) NOT NULL,
+    user_id BIGINT NOT NULL,
+    tenant_id BIGINT,
+    redirect_uri TEXT NOT NULL,
+    scopes TEXT[] NOT NULL DEFAULT '{}',
+    code_challenge VARCHAR(128) NOT NULL,
+    code_challenge_method VARCHAR(10) NOT NULL DEFAULT 'S256',
+    expires_at TIMESTAMPTZ NOT NULL,
+    used_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uk_sys_oauth_code_hash ON public.sys_oauth_code (code_hash);
+
+CREATE INDEX IF NOT EXISTS idx_sys_oauth_code_expires ON public.sys_oauth_code (expires_at);
+
+CREATE TABLE IF NOT EXISTS public.sys_oauth_token (
+    id BIGINT PRIMARY KEY,
+    token_hash CHAR(64) NOT NULL,
+    token_type SMALLINT NOT NULL,
+    client_id VARCHAR(64) NOT NULL,
+    user_id BIGINT,
+    tenant_id BIGINT,
+    scopes TEXT[] NOT NULL DEFAULT '{}',
+    family_id UUID NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    revoked_at TIMESTAMPTZ,
+    replaced_by VARCHAR(64),
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uk_sys_oauth_token_hash ON public.sys_oauth_token (token_hash);
+
+CREATE INDEX IF NOT EXISTS idx_sys_oauth_token_family ON public.sys_oauth_token (family_id);
+
+CREATE INDEX IF NOT EXISTS idx_sys_oauth_token_user ON public.sys_oauth_token (user_id, revoked_at);
+
+-- 11. 浏览器会话（OAuth 方案 B：httpOnly Cookie 的 authorize 流程，只存哈希）
+CREATE TABLE IF NOT EXISTS public.sys_user_session (
+    id BIGINT PRIMARY KEY,
+    session_hash CHAR(64) NOT NULL,
+    user_id BIGINT NOT NULL,
+    tenant_id BIGINT,
+    csrf_hash CHAR(64) NOT NULL,
+    ip INET,
+    user_agent VARCHAR(512),
+    expires_at TIMESTAMPTZ NOT NULL,
+    revoked_at TIMESTAMPTZ,
+    last_seen_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+COMMENT ON TABLE public.sys_user_session IS '浏览器会话（OAuth 方案 B：httpOnly Cookie 的 authorize 流程，只存哈希）';
+
+COMMENT ON COLUMN public.sys_user_session.session_hash IS '会话令牌的 SHA-256 十六进制（Cookie 里的明文不落库）';
+
+COMMENT ON COLUMN public.sys_user_session.csrf_hash IS '同意页 CSRF 令牌的 SHA-256（双提交 Cookie 校验）';
+
+COMMENT ON COLUMN public.sys_user_session.revoked_at IS '撤销时间（登出 / 改密 / 封禁，非空即失效）';
+
+CREATE UNIQUE INDEX IF NOT EXISTS uk_sys_user_session_hash ON public.sys_user_session (session_hash);
+
+CREATE INDEX IF NOT EXISTS idx_sys_user_session_user ON public.sys_user_session (user_id, revoked_at);
+
+CREATE INDEX IF NOT EXISTS idx_sys_user_session_expires ON public.sys_user_session (expires_at);
+
+-- 12. 知识库模块全局表（原 knowledge_module_migration.sql「一、public 全局表」）
+
+-- 12.1 用户个性化配置
+CREATE TABLE IF NOT EXISTS public.sys_user_profile (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL UNIQUE,
+    theme VARCHAR(20) DEFAULT 'light',
+    language VARCHAR(20) DEFAULT 'zh-CN',
+    upload_max_size BIGINT DEFAULT 104857600,
+    editor_default_mode VARCHAR(20) DEFAULT 'wysiwyg',
+    auto_summary BOOLEAN DEFAULT true,
+    auto_vectorize BOOLEAN DEFAULT true,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE public.sys_user_profile IS '用户个性化配置：界面、上传、编辑器偏好';
+
+COMMENT ON COLUMN public.sys_user_profile.upload_max_size IS '上传文件大小上限（字节），默认100MB';
+
+COMMENT ON COLUMN public.sys_user_profile.auto_summary IS '上传文件后是否自动生成摘要';
+
+COMMENT ON COLUMN public.sys_user_profile.auto_vectorize IS '上传文件后是否自动向量化';
+
+-- 12.2 平台全局参数
+CREATE TABLE IF NOT EXISTS public.sys_system_config (
+    id BIGSERIAL PRIMARY KEY,
+    config_key VARCHAR(100) NOT NULL UNIQUE,
+    config_value TEXT,
+    config_desc VARCHAR(255),
+    config_type VARCHAR(20) NOT NULL DEFAULT 'string',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deleted SMALLINT NOT NULL DEFAULT 0
+);
+
+COMMENT ON
+TABLE public.sys_system_config IS '平台全局参数：RustFS地址/向量维度/文件白名单等';
+
+-- 12.3 文件解析规则
+CREATE TABLE IF NOT EXISTS public.sys_file_type_parse (
+    id BIGSERIAL PRIMARY KEY,
+    suffix VARCHAR(20) NOT NULL UNIQUE,
+    parse_type VARCHAR(30) NOT NULL,
+    enable_ocr BOOLEAN DEFAULT false,
+    enable_asr BOOLEAN DEFAULT false,
+    parse_order INT DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 12.4 定时任务配置
+CREATE TABLE IF NOT EXISTS public.sys_scheduled_task (
+    id BIGSERIAL PRIMARY KEY,
+    task_key VARCHAR(50) NOT NULL UNIQUE,
+    task_name VARCHAR(100),
+    cron_expr VARCHAR(50),
+    task_handler VARCHAR(100),
+    task_params JSONB,
+    task_status SMALLINT NOT NULL DEFAULT 1,
+    last_exec_at TIMESTAMPTZ,
+    next_exec_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 12.5 分片上传任务
+CREATE TABLE IF NOT EXISTS public.sys_upload_task (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    task_id VARCHAR(100) NOT NULL UNIQUE,
+    file_name VARCHAR(512) NOT NULL,
+    file_mime VARCHAR(100),
+    total_size BIGINT,
+    total_chunk INT,
+    finished_chunk INT DEFAULT 0,
+    file_md5 VARCHAR(64),
+    status VARCHAR(20) NOT NULL,
+    file_url VARCHAR(1024),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deleted SMALLINT NOT NULL DEFAULT 0
+);
+
+COMMENT ON
+TABLE public.sys_upload_task IS '分片上传任务记录（替代旧 file_uploads 表）';
+
+CREATE INDEX IF NOT EXISTS idx_upload_task_uid ON public.sys_upload_task (user_id, deleted);
+
+CREATE INDEX IF NOT EXISTS idx_upload_task_taskid ON public.sys_upload_task (task_id);
+
+-- 12.6 用户操作日志
+CREATE TABLE IF NOT EXISTS public.sys_oper_log (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT,
+    oper_module VARCHAR(50),
+    oper_type VARCHAR(30),
+    oper_content TEXT,
+    target_id BIGINT,
+    ip VARCHAR(100),
+    client_info TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_oper_log_uid ON public.sys_oper_log (user_id);
+
+CREATE INDEX IF NOT EXISTS idx_oper_log_time ON public.sys_oper_log (created_at);
+
+-- 12.7 系统异常日志
+CREATE TABLE IF NOT EXISTS public.sys_error_log (
+    id BIGSERIAL PRIMARY KEY,
+    error_type VARCHAR(50),
+    error_msg TEXT,
+    stack TEXT,
+    related_id BIGINT,
+    user_id BIGINT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 12.8 全局公共标签
+CREATE TABLE IF NOT EXISTS public.sys_tag (
+    id BIGSERIAL PRIMARY KEY,
+    tag_name VARCHAR(50) NOT NULL UNIQUE,
+    tag_color VARCHAR(20),
+    category VARCHAR(50),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deleted SMALLINT NOT NULL DEFAULT 0
+);
+
+-- 13. 用户注册自动初始化函数（原 knowledge_module_migration.sql「三、触发器函数」）
+--     注意：仓库内**没有** CREATE TRIGGER（见 docs 说明），这里只保证函数存在；
+--     不要在此处补触发器，否则会与 Rust 侧 upsert_user_llm_setting 的行为叠加。
+
+-- 13.1 按租户 schema 初始化 user_llm_setting（触发器函数不能声明参数，schema 由 NEW.tenant_id 查）
+CREATE OR REPLACE FUNCTION public.init_user_llm_setting()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_provider_id BIGINT;
+    v_chat_model_id BIGINT;
+    v_embed_model_id BIGINT;
+    v_schema TEXT;
+BEGIN
+    SELECT quote_ident(schema_name) INTO v_schema
+    FROM public.sys_tenant
+    WHERE id = NEW.tenant_id;
+
+    IF v_schema IS NULL THEN
+        RETURN NEW;
+    END IF;
+
+    EXECUTE format('SELECT id FROM %I.llm_provider WHERE enable = true AND deleted = 0 ORDER BY weight DESC LIMIT 1', v_schema)
+        INTO v_provider_id;
+
+    IF v_provider_id IS NOT NULL THEN
+        EXECUTE format('SELECT id FROM %I.llm_model WHERE provider_id = $1 AND model_type = ''chat'' AND enable = true ORDER BY id LIMIT 1', v_schema)
+            INTO v_chat_model_id
+            USING v_provider_id;
+
+        EXECUTE format('SELECT id FROM %I.llm_model WHERE model_type = ''embedding'' AND enable = true ORDER BY id LIMIT 1', v_schema)
+            INTO v_embed_model_id;
+    END IF;
+
+    EXECUTE format('INSERT INTO %I.user_llm_setting (user_id, default_provider_id, default_chat_model_id, default_embed_model_id) VALUES ($1, $2, $3, $4) ON CONFLICT (user_id) DO NOTHING', v_schema)
+        USING NEW.id, v_provider_id, v_chat_model_id, v_embed_model_id;
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+-- 13.2 初始化 sys_user_profile
+CREATE OR REPLACE FUNCTION public.init_user_profile()
+RETURNS TRIGGER AS $$
+BEGIN
+    INSERT INTO public.sys_user_profile (user_id)
+    VALUES (NEW.id)
+    ON CONFLICT (user_id) DO NOTHING;
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+-- 14. 网关多实例协调表（原 gateway_migration.sql，设计文档附录 D.2）
+--     只用 PostgreSQL（LISTEN/NOTIFY + advisory lock），不引入 Redis。
+
+-- 14.1 worker id 租约：保证同一时刻只有一个实例使用某个 SNOWFLAKE_WORKER_ID
+CREATE TABLE IF NOT EXISTS public.sys_gateway_instance (
+    worker_id   SMALLINT PRIMARY KEY CHECK (worker_id BETWEEN 0 AND 31),
+    instance_id TEXT NOT NULL,
+    expires_at  TIMESTAMPTZ NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 14.2 SSE 一次性票据：EventSource 不能带 Header，建流时用 query 传票
+CREATE TABLE IF NOT EXISTS public.sys_gateway_sse_ticket (
+    token      TEXT PRIMARY KEY,
+    tenant_id  BIGINT,
+    principal  JSONB NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_gw_sse_ticket_exp ON public.sys_gateway_sse_ticket (expires_at);
+
+-- 14.3 SSE 事件日志：BIGSERIAL 全局单调，天然就是 Last-Event-ID 游标
+CREATE TABLE IF NOT EXISTS public.sys_gateway_event (
+    id         BIGSERIAL PRIMARY KEY,
+    tenant_id  BIGINT NOT NULL,
+    kind       VARCHAR(32) NOT NULL,
+    payload    JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_gw_event_tenant_id ON public.sys_gateway_event (tenant_id, id);
+
+CREATE INDEX IF NOT EXISTS idx_gw_event_created  ON public.sys_gateway_event (created_at);
+
+-- 14.4 共享限流计数：固定窗口，单语句 UPSERT 原子累加（跨实例总额准确）
+CREATE TABLE IF NOT EXISTS public.sys_gateway_rate_limit (
+    bucket_key   TEXT NOT NULL,
+    window_start TIMESTAMPTZ NOT NULL,
+    counter      INTEGER NOT NULL,
+    PRIMARY KEY (bucket_key, window_start)
+);
+
+CREATE INDEX IF NOT EXISTS idx_gw_rate_limit_window ON public.sys_gateway_rate_limit (window_start);

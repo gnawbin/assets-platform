@@ -14,7 +14,7 @@ import {
     Text,
 } from '@mantine/core';
 import { IconInfoCircle } from '@tabler/icons-react';
-import type { ConditionFields, ElementPatch, SelectedBpmnElement } from './types';
+import type { ConditionFields, ElementPatch, EngineFields, SelectedBpmnElement } from './types';
 import { parseConditionExpression } from './mapping/helpers';
 import { CONDITION_OPERATORS } from './mapping/helpers';
 import { ConfigField, TextField } from './formFields';
@@ -349,7 +349,7 @@ function ApprovalEditor({
     );
 }
 
-export default function EngineFieldsPanel({ element, onUpdate }: EngineFieldsPanelProps) {
+function renderPanel({ element, onUpdate }: EngineFieldsPanelProps) {
 
 
     if (element.kind === 'condition') {
@@ -657,5 +657,99 @@ export default function EngineFieldsPanel({ element, onUpdate }: EngineFieldsPan
 
     return null;
 }
+
+/**
+ * Camunda 8 互操作字段（可选）。
+ *
+ * 只在「导出 Camunda 8 BPMN」时写入 `zeebe:*`；不接 Camunda 8 时这些值仅作为
+ * `assets:EngineConfig` 记录，bpmninja 侧不读取，不影响执行。
+ */
+function Camunda8Fields({ element, onUpdate }: EngineFieldsPanelProps) {
+    const engine = element.engine;
+    const update = (value: Partial<EngineFields>) => onUpdate({ type: 'engine', value });
+
+    const isServiceTask = element.type === 'bpmn:ServiceTask';
+    const isUserTask = element.type === 'bpmn:UserTask';
+    const isMessageEvent = element.eventDefinition === 'message';
+    if (!isServiceTask && !isUserTask && !isMessageEvent) return null;
+
+    return (
+        <Stack gap="sm">
+            <Divider label="Camunda 8（可选）" labelPosition="left" />
+            <Alert variant="light" color="gray" icon={<IconInfoCircle size={16} />} p="xs">
+                仅「导出 Camunda 8 BPMN」时写入 `zeebe:*`；不接 Camunda 8 时由 bpmninja
+                正常执行，无需填写。
+            </Alert>
+
+            {isServiceTask && (
+                <>
+                    <ConfigField label="失败重试次数（taskDefinition.retries）">
+                        <NumberInput
+                            size="xs"
+                            min={0}
+                            value={engine.retries}
+                            onChange={(value) =>
+                                update({
+                                    retries: typeof value === 'number' ? value : undefined,
+                                })
+                            }
+                        />
+                    </ConfigField>
+                    <ConfigField label="任务超时（秒，透传到 taskHeaders）">
+                        <NumberInput
+                            size="xs"
+                            min={0}
+                            value={engine.timeout}
+                            onChange={(value) =>
+                                update({
+                                    timeout: typeof value === 'number' ? value : undefined,
+                                })
+                            }
+                        />
+                    </ConfigField>
+                </>
+            )}
+
+            {isUserTask && (
+                <>
+                    <TextField
+                        label="候选组（candidateGroups）"
+                        value={engine.candidateGroups}
+                        placeholder="finance,legal"
+                        hint="逗号分隔；导入 Camunda 8 文件时映射为平台会签组 group:…"
+                        onCommit={(value) => update({ candidateGroups: value })}
+                    />
+                    <TextField
+                        label="表单 ID（formId）"
+                        value={engine.formKey}
+                        placeholder="invoice-approval"
+                        hint="Camunda 8 8.6+；bpmninja 不渲染 Camunda 表单"
+                        onCommit={(value) => update({ formKey: value })}
+                    />
+                </>
+            )}
+
+            {isMessageEvent && (
+                <TextField
+                    label="消息关联键（correlationKey）"
+                    value={engine.correlationKey}
+                    placeholder="orderId"
+                    hint="导出 Camunda 8 时必填，否则硬校验失败"
+                    onCommit={(value) => update({ correlationKey: value })}
+                />
+            )}
+        </Stack>
+    );
+}
+
+export default function EngineFieldsPanel({ element, onUpdate }: EngineFieldsPanelProps) {
+    return (
+        <>
+            {renderPanel({ element, onUpdate })}
+            <Camunda8Fields element={element} onUpdate={onUpdate} />
+        </>
+    );
+}
+
 
 

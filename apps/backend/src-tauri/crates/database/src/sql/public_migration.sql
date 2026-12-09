@@ -544,21 +544,35 @@ SELECT 236, '删除会话', 52, NULL, NULL, NULL, 7, true, 'chat:conversation:de
 WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 236);
 
 -- 用户管理写操作（/api/users*）
+-- ⚠️ 2026-12-09 id 冲突修正：原占用 240–243，与「任务中心 / 发起解析任务 / 任务列表 /
+--    任务进度查询」（parent 6，见 public_initial_data.sql）撞号，导致任务中心那组
+--    因 NOT EXISTS 始终插不进去。这里把用户管理按钮改到空余段 309–312，
+--    240–243 归还给任务中心。
 INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
-SELECT 240, '新增用户', 43, NULL, NULL, NULL, 1, true, 'system:user:add', 3, true, NULL, 'POST', '/api/users', 1, NOW(), NULL, NULL, 0
-WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 240);
+SELECT 309, '新增用户', 43, NULL, NULL, NULL, 1, true, 'system:user:add', 3, true, NULL, 'POST', '/api/users', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 309);
 
 INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
-SELECT 241, '编辑用户', 43, NULL, NULL, NULL, 2, true, 'system:user:edit', 3, true, NULL, 'PUT', '/api/users/{id}', 1, NOW(), NULL, NULL, 0
-WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 241);
+SELECT 310, '编辑用户', 43, NULL, NULL, NULL, 2, true, 'system:user:edit', 3, true, NULL, 'PUT', '/api/users/{id}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 310);
 
 INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
-SELECT 242, '删除用户', 43, NULL, NULL, NULL, 3, true, 'system:user:delete', 3, true, NULL, 'DELETE', '/api/users/{id}', 1, NOW(), NULL, NULL, 0
-WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 242);
+SELECT 311, '删除用户', 43, NULL, NULL, NULL, 3, true, 'system:user:delete', 3, true, NULL, 'DELETE', '/api/users/{id}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 311);
 
 INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
-SELECT 243, '重置密码', 43, NULL, NULL, NULL, 4, true, 'system:user:reset', 3, true, NULL, 'POST', '/api/users/{id}/reset-password', 1, NOW(), NULL, NULL, 0
-WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 243);
+SELECT 312, '重置密码', 43, NULL, NULL, NULL, 4, true, 'system:user:reset', 3, true, NULL, 'POST', '/api/users/{id}/reset-password', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 312);
+
+-- 幂等修正老库：历史版本把上述 4 个按钮写在 240–243 上。这里只清理
+-- 「menu_type = 3 且 perms 以 system:user: 开头」的行——即那 4 个旧按钮本身，
+-- 绝不会碰到任务中心（menu_type = 2 / perms 为 NULL 或 knowledge:*）。
+-- 清理后，后续 init_public_default_data 即可把任务中心插入 240–243；
+-- 若库里 240–243 已经是任务中心，本句匹配不到任何行，属空操作。
+DELETE FROM public.sys_menu
+WHERE id IN (240, 241, 242, 243)
+  AND menu_type = 3
+  AND perms LIKE 'system:user:%';
 
 INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
 SELECT 244, '分配用户角色', 43, NULL, NULL, NULL, 5, true, 'system:user:assign', 3, true, NULL, 'POST', '/api/users/{id}/roles', 1, NOW(), NULL, NULL, 0
