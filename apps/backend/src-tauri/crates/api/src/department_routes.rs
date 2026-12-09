@@ -22,9 +22,9 @@ pub struct CreateDepartmentRequest {
     /// 部门名称
     pub department_name: String,
     /// 上级部门 ID（字符串或数字均可）
-    #[serde(deserialize_with = "database::models::opt_i64_from_string")]
+    #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub parent_id: Option<i64>,
-    #[serde(deserialize_with = "database::models::opt_i64_from_string")]
+    #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub leader_id: Option<i64>,
     pub description: Option<String>,
     /// 所属租户 ID（字符串或数字均可）
@@ -36,9 +36,9 @@ pub struct CreateDepartmentRequest {
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct UpdateDepartmentRequest {
     pub department_name: String,
-    #[serde(deserialize_with = "database::models::opt_i64_from_string")]
+    #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub parent_id: Option<i64>,
-    #[serde(deserialize_with = "database::models::opt_i64_from_string")]
+    #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub leader_id: Option<i64>,
     pub description: Option<String>,
 }

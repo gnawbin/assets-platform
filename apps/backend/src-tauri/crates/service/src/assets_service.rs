@@ -45,12 +45,14 @@ pub struct HardwareAssetView {
     pub expire_date: Option<String>,
     pub description: Option<String>,
     #[serde(
+        default,
         serialize_with = "database::models::opt_i64_to_string",
         deserialize_with = "database::models::opt_i64_from_string"
     )]
     pub created_by: Option<i64>,
     pub created_at: Option<String>,
     #[serde(
+        default,
         serialize_with = "database::models::opt_i64_to_string",
         deserialize_with = "database::models::opt_i64_from_string"
     )]
@@ -59,6 +61,7 @@ pub struct HardwareAssetView {
     pub deleted: Option<i16>,
     // hard_assets 扩展字段
     #[serde(
+        default,
         serialize_with = "database::models::opt_i64_to_string",
         deserialize_with = "database::models::opt_i64_from_string"
     )]
@@ -115,12 +118,14 @@ pub struct IntangibleAssetView {
     pub expire_date: Option<String>,
     pub description: Option<String>,
     #[serde(
+        default,
         serialize_with = "database::models::opt_i64_to_string",
         deserialize_with = "database::models::opt_i64_from_string"
     )]
     pub created_by: Option<i64>,
     pub created_at: Option<String>,
     #[serde(
+        default,
         serialize_with = "database::models::opt_i64_to_string",
         deserialize_with = "database::models::opt_i64_from_string"
     )]
@@ -129,6 +134,7 @@ pub struct IntangibleAssetView {
     pub deleted: Option<i16>,
     // intangible_assets 扩展字段
     #[serde(
+        default,
         serialize_with = "database::models::opt_i64_to_string",
         deserialize_with = "database::models::opt_i64_from_string"
     )]

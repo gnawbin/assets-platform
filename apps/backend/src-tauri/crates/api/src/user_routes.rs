@@ -29,16 +29,16 @@ pub struct CreateUserRequest {
     pub email: Option<String>,
     pub phone: Option<String>,
     /// 所属部门 ID（字符串或数字均可）
-    #[serde(deserialize_with = "database::models::opt_i64_from_string")]
+    #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub department_id: Option<i64>,
-    #[serde(deserialize_with = "database::models::opt_i64_from_string")]
+    #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub role_id: Option<i64>,
     pub nickname: Option<String>,
     pub person_id: Option<String>,
     pub person_code: Option<String>,
-    #[serde(deserialize_with = "database::models::opt_i64_from_string")]
+    #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub super_user_id: Option<i64>,
-    #[serde(deserialize_with = "database::models::opt_i64_from_string")]
+    #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub tenant_id: Option<i64>,
 }
 
@@ -54,14 +54,14 @@ pub struct UpdateUserRequest {
     pub email: Option<String>,
     pub phone: Option<String>,
     /// 所属部门 ID（字符串或数字均可）
-    #[serde(deserialize_with = "database::models::opt_i64_from_string")]
+    #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub department_id: Option<i64>,
-    #[serde(deserialize_with = "database::models::opt_i64_from_string")]
+    #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub role_id: Option<i64>,
     pub nickname: Option<String>,
     pub person_id: Option<String>,
     pub person_code: Option<String>,
-    #[serde(deserialize_with = "database::models::opt_i64_from_string")]
+    #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub super_user_id: Option<i64>,
 }
 
@@ -427,5 +427,48 @@ pub async fn get_current_user(
     match service::user_service::get_user_by_id(claims.sub).await {
         Ok(user) => Ok(Json(ApiResponse::success(user))),
         Err(e) => Err(ApiError::internal_error(e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CreateUserRequest, UpdateUserRequest};
+
+    /// 回归（2026-12-09）：`Option<i64>` + `deserialize_with` 若不写 `#[serde(default)]`，
+    /// serde 会把字段当成**必填**，前端不传 `role_id` 就 400 `missing field role_id`。
+    #[test]
+    fn create_user_allows_missing_optional_ids() {
+        let req: CreateUserRequest =
+            serde_json::from_str(r#"{"username":"u","password":"p","real_name":"r"}"#)
+                .expect("可选 id 缺省时必须能反序列化");
+        assert!(req.department_id.is_none());
+        assert!(req.role_id.is_none());
+        assert!(req.super_user_id.is_none());
+        assert!(req.tenant_id.is_none());
+        assert!(req.status.is_none());
+    }
+
+    /// 字符串数字 / 数字 / null 三种形态都要接受（前端雪花 ID 是字符串）
+    #[test]
+    fn create_user_accepts_string_number_and_null_ids() {
+        let req: CreateUserRequest = serde_json::from_str(
+            r#"{"username":"u","password":"p","real_name":"r",
+                "department_id":"123","role_id":null,"super_user_id":"","tenant_id":456}"#,
+        )
+        .expect("字符串 / 数字 / null / 空串 都应接受");
+        assert_eq!(req.department_id, Some(123));
+        assert!(req.role_id.is_none());
+        assert!(req.super_user_id.is_none(), "空串应解析为 None");
+        assert_eq!(req.tenant_id, Some(456));
+    }
+
+    /// 编辑用户同样不能因为缺 `role_id` / `department_id` / `super_user_id` 而 400
+    #[test]
+    fn update_user_allows_missing_optional_ids() {
+        let req: UpdateUserRequest = serde_json::from_str(r#"{"real_name":"r"}"#)
+            .expect("编辑用户缺省可选 id 必须能反序列化");
+        assert!(req.department_id.is_none());
+        assert!(req.role_id.is_none());
+        assert!(req.super_user_id.is_none());
     }
 }

@@ -190,6 +190,7 @@ pub struct TenantResponse {
     pub id: i64,
     pub tenant_name: String,
     #[serde(
+        default,
         serialize_with = "database::models::opt_i64_to_string",
         deserialize_with = "database::models::opt_i64_from_string"
     )]
