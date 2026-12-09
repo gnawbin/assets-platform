@@ -275,7 +275,6 @@ pub struct IntangibleAssets {
     pub id: i64, //主键，唯一标识一条软资产扩展记录
     #[serde(serialize_with = "i64_to_string")]
     pub asset_id: i64, //外键，关联资产主表（assets）id，一对一关联，软删除主表时同步软删除该记录
-    pub intangible_type: String, //无形资产类型：software/patent/trademark/copyright/franchise
     pub register_no: Option<String>, //注册号，软件著作权登记号、专利号、商标注册号等，无形资产特有
     pub register_owner: Option<String>, //权利人，无形资产特有，记录软件著作权的著作权人、专利的专利权人等
     pub register_date: Option<NaiveDateTime>, //注册日期，无形资产特有

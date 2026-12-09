@@ -157,7 +157,6 @@ CREATE INDEX IF NOT EXISTS idx_hard_asset ON {schema}.hard_assets (asset_id);
 CREATE TABLE IF NOT EXISTS {schema}.intangible_assets (
     id BIGINT PRIMARY KEY,
     asset_id BIGINT NOT NULL REFERENCES {schema}.assets(id) ON DELETE CASCADE,
-    intangible_type VARCHAR(50) NOT NULL,
     register_no VARCHAR(100),
     register_owner VARCHAR(255),
     register_date TIMESTAMP WITH TIME ZONE,
@@ -187,8 +186,6 @@ COMMENT ON TABLE {schema}.intangible_assets IS '无形资产表';
 COMMENT ON COLUMN {schema}.intangible_assets.id IS '主键ID';
 
 COMMENT ON COLUMN {schema}.intangible_assets.asset_id IS '关联资产主表ID';
-
-COMMENT ON COLUMN {schema}.intangible_assets.intangible_type IS '无形资产类型：software/patent/trademark/copyright/franchise';
 
 COMMENT ON COLUMN {schema}.intangible_assets.register_no IS '注册号/专利号/商标号';
 

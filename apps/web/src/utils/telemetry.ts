@@ -25,10 +25,22 @@
  *    - `NEXT_PUBLIC_OTEL_ENABLED` 是否启用
  *    - `NEXT_PUBLIC_OTEL_EXPORTER_OTLP_ENDPOINT` OTLP HTTP 端点（默认 `http://localhost:4318`）
  *    - `NEXT_PUBLIC_OTEL_SERVICE_NAME` 服务名（默认 `assets-platform-web`）
- *    - `NEXT_PUBLIC_OTEL_DEBUG` 是否打印 SDK 诊断日志（默认关，开启为 DEBUG 级）
+ *    - `NEXT_PUBLIC_OTEL_DEBUG` 是否打印 SDK 诊断日志（默认关，详见下节）
  *    - `NEXT_PUBLIC_APP_VERSION` 写入 `service.version`（默认 `unknown`）
  * 3. **默认值**：开发模式（`NODE_ENV=development`）**默认开启**，生产**默认关闭** ——
  *    避免未部署 collector 的生产环境每页刷失败请求。
+ *    ⚠️ `apps/web/.env.development` 已显式写入 `NEXT_PUBLIC_OTEL_ENABLED=false`：
+ *    本机没起 collector 时，浏览器每个导出周期（trace / log 5s、metric 60s）都会
+ *    POST 到 4318 失败。要看链路请先 `docker compose up -d otel-collector` 再改为 `true`。
+ *
+ * ## ⚠️ 诊断日志为什么默认静默
+ *
+ * `@opentelemetry/core` 的 `loggingErrorHandler` 会把导出失败统一转成
+ * `JSON.stringify({stack, message, cause, name})` 交给 `diag.error`，
+ * collector 不可达时浏览器控制台会周期性出现
+ * `{"message":"Fetch request encountered a network error","cause":"TypeError: Failed to fetch"}`。
+ * 因此非 debug 模式改用 {@link createQuietDiagLogger}：按消息去重，只保留首次失败提示；
+ * `NEXT_PUBLIC_OTEL_DEBUG=true` 时才挂 `DiagConsoleLogger`（DEBUG 级）看全量明细。
  *
  * ## ⚠️ 为什么不写 `process.env[key]`
  *
@@ -260,6 +272,60 @@ function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+// ======================== 诊断日志 ========================
+
+/** 诊断消息去重上限：超过后不再输出，避免 collector 长时间不可达时刷屏 */
+const MAX_UNIQUE_DIAG_MESSAGES = 5;
+
+/**
+ * 静默诊断日志器的最小接口（与 `@opentelemetry/api` 的 `DiagLogger` 结构兼容）
+ *
+ * 只声明 `message` 一个参数：方法签名参数更少即可赋值给 `DiagLogger`，
+ * 这样就不用把 `@opentelemetry/core` 加进 `apps/web/package.json` 依赖。
+ */
+export interface QuietDiagLogger {
+  verbose(message: string): void;
+  debug(message: string): void;
+  info(message: string): void;
+  warn(message: string): void;
+  error(message: string): void;
+}
+
+/**
+ * 创建静默诊断日志器
+ *
+ * `@opentelemetry/core` 的 `loggingErrorHandler` 会把导出失败统一转成
+ * `JSON.stringify({stack, message, cause, name})` 再交给 `diag.error` —— collector
+ * 没启动时每个导出周期都会刷一条
+ * `{"message":"Fetch request encountered a network error",...}`。
+ *
+ * 这里按消息去重：同一个错误只在首次出现时输出一条可执行的提示，
+ * 不同错误各自输出一次，总数超过 {@link MAX_UNIQUE_DIAG_MESSAGES} 后静默。
+ *
+ * ⚠️ 必须用 `console.warn` 而不是 `logger.warn`：`logger` 会经 `otelLog` 再次上报，
+ * collector 不可达时形成「告警 → 上报失败 → 告警」的自激循环。
+ *
+ * @param endpoint OTLP 端点，仅用于提示文案
+ */
+export function createQuietDiagLogger(endpoint: string): QuietDiagLogger {
+  const seen = new Set<string>();
+
+  const report = (level: 'warn' | 'error', message: string): void => {
+    const text = String(message);
+    if (seen.has(text) || seen.size >= MAX_UNIQUE_DIAG_MESSAGES) return;
+    seen.add(text);
+    console.warn(`[OTel][${level}] ${text}（collector 是否已启动？端点 ${endpoint}）`);
+  };
+
+  return {
+    verbose: () => undefined,
+    debug: () => undefined,
+    info: () => undefined,
+    warn: (message: string) => report('warn', message),
+    error: (message: string) => report('error', message),
+  };
+}
+
 // ======================== 资源创建 ========================
 
 /** 创建 OTel 资源 */
@@ -311,8 +377,13 @@ export function initTelemetry(): void {
   }
   otelWindow.__OTEL_INITIALIZED__ = true;
 
-  // 诊断日志：默认只报错；NEXT_PUBLIC_OTEL_DEBUG=true 时打印 DEBUG 明细
-  diag.setLogger(new DiagConsoleLogger(), config.debug ? DiagLogLevel.DEBUG : DiagLogLevel.ERROR);
+  // 诊断日志：默认静默去重（只保留首次失败提示，避免 collector 未启动时周期性刷
+  // `{"message":"Fetch request encountered a network error"}`）；NEXT_PUBLIC_OTEL_DEBUG=true
+  // 时才挂 DiagConsoleLogger 输出 DEBUG 明细
+  diag.setLogger(
+    config.debug ? new DiagConsoleLogger() : createQuietDiagLogger(config.endpoint),
+    config.debug ? DiagLogLevel.DEBUG : DiagLogLevel.WARN,
+  );
 
   const { endpoint, serviceName } = config;
   const resource = createResource(config);

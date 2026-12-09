@@ -91,7 +91,7 @@ jest.mock('@/utils/apiBase', () => ({
     getApiOrigin: jest.fn(() => 'http://api.test'),
 }));
 
-import { metrics } from '@opentelemetry/api';
+import { DiagConsoleLogger, DiagLogLevel, diag, metrics } from '@opentelemetry/api';
 import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-http';
 import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
@@ -103,6 +103,7 @@ import {
     DEFAULT_OTEL_ENDPOINT,
     DEFAULT_OTEL_SERVICE_NAME,
     OTEL_RUNTIME_CONFIG_KEY,
+    createQuietDiagLogger,
     initTelemetry,
     normalizeOtelEndpoint,
     readRuntimeConfig,
@@ -396,4 +397,95 @@ describe('SSR 安全', () => {
         }
     });
 });
+
+describe('诊断日志降噪', () => {
+    it('未开启 debug 时挂静默日志器（WARN 级，不构造 DiagConsoleLogger）', () => {
+        const infoSpy = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+        jest.mocked(DiagConsoleLogger).mockClear();
+        jest.mocked(diag.setLogger).mockClear();
+        setRuntimeConfig({ enabled: true, endpoint: 'http://collector.test:4318' });
+
+        initTelemetry();
+
+        expect(jest.mocked(DiagConsoleLogger)).not.toHaveBeenCalled();
+        const lastCall = jest.mocked(diag.setLogger).mock.calls.at(-1);
+        expect(lastCall?.[1]).toBe(DiagLogLevel.WARN);
+        // 静默日志器必须具备 DiagLogger 的五个方法，否则 diag 会在 SDK 内部报错
+        expect(lastCall?.[0]).toEqual({
+            verbose: expect.any(Function),
+            debug: expect.any(Function),
+            info: expect.any(Function),
+            warn: expect.any(Function),
+            error: expect.any(Function),
+        });
+        infoSpy.mockRestore();
+    });
+
+    it('开启 debug 时仍用 DiagConsoleLogger + DEBUG 级', () => {
+        const infoSpy = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+        jest.mocked(DiagConsoleLogger).mockClear();
+        jest.mocked(diag.setLogger).mockClear();
+        setRuntimeConfig({ enabled: true, endpoint: 'http://collector.test:4318', debug: true });
+
+        initTelemetry();
+
+        expect(jest.mocked(DiagConsoleLogger)).toHaveBeenCalledTimes(1);
+        expect(jest.mocked(diag.setLogger).mock.calls.at(-1)?.[1]).toBe(DiagLogLevel.DEBUG);
+        infoSpy.mockRestore();
+    });
+});
+
+describe('createQuietDiagLogger', () => {
+    it('同一消息只告警一次（不区分级别），不同消息各一次', () => {
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const quiet = createQuietDiagLogger('http://collector.test:4318');
+
+        // SDK 每个导出周期都会把同一个失败转成同一串 JSON，必须去重
+        quiet.error('{"message":"Fetch request encountered a network error"}');
+        quiet.error('{"message":"Fetch request encountered a network error"}');
+        quiet.warn('{"message":"Fetch request encountered a network error"}');
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+
+        quiet.error('another failure');
+        expect(warnSpy).toHaveBeenCalledTimes(2);
+        expect(warnSpy).toHaveBeenCalledWith(
+            expect.stringContaining('端点 http://collector.test:4318'),
+        );
+
+        warnSpy.mockRestore();
+    });
+
+    it('唯一消息超过上限后完全静默', () => {
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const quiet = createQuietDiagLogger('http://collector.test:4318');
+
+        for (let i = 0; i < 10; i += 1) {
+            quiet.error(`failure-${i}`);
+        }
+
+        // MAX_UNIQUE_DIAG_MESSAGES = 5
+        expect(warnSpy).toHaveBeenCalledTimes(5);
+        warnSpy.mockRestore();
+    });
+
+    it('verbose / debug / info 不输出任何日志', () => {
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const infoSpy = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+        const debugSpy = jest.spyOn(console, 'debug').mockImplementation(() => undefined);
+        const quiet = createQuietDiagLogger('http://collector.test:4318');
+
+        quiet.verbose('v');
+        quiet.debug('d');
+        quiet.info('i');
+
+        expect(warnSpy).not.toHaveBeenCalled();
+        expect(infoSpy).not.toHaveBeenCalled();
+        expect(debugSpy).not.toHaveBeenCalled();
+
+        warnSpy.mockRestore();
+        infoSpy.mockRestore();
+        debugSpy.mockRestore();
+    });
+});
+
 
