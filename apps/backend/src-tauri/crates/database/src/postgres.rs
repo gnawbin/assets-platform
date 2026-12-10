@@ -502,13 +502,14 @@ pub async fn preload_schema_cache(pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
-/// 确保目标数据库存在，若不存在则自动创建
+/// 确保目标数据库存在；返回 **true 表示本次启动前库不存在（= 首次初始化）**。
 ///
-/// 该函数会先连接到默认的 `postgres` 数据库，检查目标数据库是否存在，
-/// 如果不存在则执行 `CREATE DATABASE` 创建它。
-/// 需要 PostgreSQL 用户拥有 `CREATEDB` 权限。
-#[allow(dead_code)]
-pub async fn ensure_database_exists(config: &PostgresConfig) -> Result<()> {
+/// 该函数会先连接到默认的 `postgres` 数据库，查询系统表 `pg_database` 判断目标库是否存在，
+/// 不存在则执行 `CREATE DATABASE` 创建它。需要 PostgreSQL 用户拥有 `CREATEDB` 权限。
+///
+/// 多实例并发首启时，另一实例可能已经建好库（`42P04 duplicate_database`），
+/// 这种情况按"库不存在→本次需要初始化"处理，交给 advisory lock + 幂等 DDL 去串行化。
+pub async fn ensure_database_exists(config: &PostgresConfig) -> Result<bool> {
     // 使用默认的 postgres 数据库进行管理操作
     let admin_config = PostgresConfig {
         database: DEFAULT_POSTGRES_DB.to_string(),
@@ -537,7 +538,7 @@ pub async fn ensure_database_exists(config: &PostgresConfig) -> Result<()> {
             )
         })?;
 
-    // 检查目标数据库是否存在
+    // 检查目标数据库是否存在（系统表 pg_database）
     let db_exists: bool = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)",
     )
@@ -559,45 +560,54 @@ pub async fn ensure_database_exists(config: &PostgresConfig) -> Result<()> {
                 .collect::<String>()
         );
 
-        sqlx::query(sqlx::AssertSqlSafe(create_sql))
+        let created = sqlx::query(sqlx::AssertSqlSafe(create_sql))
             .execute(&admin_pool)
-            .await
-            .map_err(|e| {
-                anyhow!(
-                    "自动创建数据库 '{}' 失败: {}。\n\
-                     请手动创建数据库：\n\
-                     1. 打开 PostgreSQL 命令行或 pgAdmin\n\
-                     2. 执行: CREATE DATABASE \"{}\";\n\
-                     3. 然后重新启动应用",
-                    config.database,
-                    e,
-                    config.database
-                )
-            })?;
+            .await;
 
-        tracing::info!("数据库 '{}' 创建成功！", config.database);
+        match created {
+            Ok(_) => tracing::info!("数据库 '{}' 创建成功！", config.database),
+            Err(error) => {
+                // 42P04 = duplicate_database：多实例并发首启，另一个实例刚建好
+                let duplicated = error
+                    .as_database_error()
+                    .and_then(|db_error| db_error.code())
+                    .is_some_and(|code| code == "42P04");
+                if duplicated {
+                    tracing::info!(
+                        "数据库 '{}' 已被其它实例创建，按首次初始化继续",
+                        config.database
+                    );
+                } else {
+                    return Err(anyhow!(
+                        "自动创建数据库 '{}' 失败: {}。\n\
+                         请手动创建数据库：\n\
+                         1. 打开 PostgreSQL 命令行或 pgAdmin\n\
+                         2. 执行: CREATE DATABASE \"{}\";\n\
+                         3. 然后重新启动应用",
+                        config.database,
+                        error,
+                        config.database
+                    ));
+                }
+            }
+        }
     } else {
         tracing::info!("数据库 '{}' 已存在，跳过创建。", config.database);
     }
 
     // 关闭管理连接池
     admin_pool.close().await;
-    Ok(())
+    Ok(!db_exists)
 }
 
-/// 初始化全局读写分离连接池
+/// 初始化全局读写分离连接池。
+///
+/// 注意：**不再负责建库**。库的存在性判断与自动创建统一放在
+/// [`init_postgres_database`] 的第 0 步（[`ensure_database_exists`]），
+/// 这样"库是新建还是已存在"的结论才能用来决定是否执行初始化数据。
 #[allow(dead_code)]
 pub async fn init_postgres_pool(config: PostgresConfig) -> Result<()> {
-    // 1. 确保目标数据库存在（自动创建）
-    match ensure_database_exists(&config).await {
-        Ok(()) => {}
-        Err(e) => {
-            tracing::warn!("自动创建数据库失败: {}", e);
-            // 继续尝试连接，让连接池的错误提供更详细的信息
-        }
-    }
-
-    // 2. 创建读写分离连接池管理器
+    // 1. 创建读写分离连接池管理器（目标库已由调用方确保存在）
     let manager = PgPoolManager::new(&config).await?;
 
     let replica_count = config.read_replicas.len();
@@ -1193,15 +1203,76 @@ async fn release_migration_lock(lock: &mut Option<sqlx::PgConnection>) {
 /// 除连接池与 public schema 创建外，其余步骤均独立容错：
 /// 单步失败只登记到 failures 并继续，最后统一汇总返回，
 /// 避免一条种子数据语句失败导致整条初始化链静默跳过。
+/// 是否应执行「全量初始化」（建表 + 迁移 + 种子）。
+///
+/// 规则（2026-12-09 用户确认）：
+/// - 库不存在（本次由 [`ensure_database_exists`] 新建）→ 初始化；
+/// - 库已存在且核心表 `public.sys_user` 存在 → **跳过**（避免每次启动重跑初始化数据）；
+/// - 库已存在但缺核心表（手工建的裸库）→ 仍初始化；
+/// - `force`（`PG_INIT_ON_EXISTING=true`）→ 强制初始化。
+fn should_run_init(created: bool, core_table_exists: bool, force: bool) -> bool {
+    force || created || !core_table_exists
+}
+
+/// `PG_INIT_ON_EXISTING=true` 时，即使库已存在也执行全量初始化（升级 / 应急用）
+fn init_on_existing() -> bool {
+    std::env::var("PG_INIT_ON_EXISTING")
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "true" | "1" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
 #[allow(dead_code)]
 pub async fn init_postgres_database(config: PostgresConfig) -> Result<()> {
-    // 1. 初始化连接池
+    // 0. 库存在性守卫：查系统表 pg_database；不存在则建库（= 首次初始化）
+    let database_name = config.database.clone();
+    let created = ensure_database_exists(&config).await?;
+
+    // 1. 初始化连接池（建库已在第 0 步完成）
     init_postgres_pool(config).await?;
 
     // 获取写连接池
     let pool = get_write_pool()?;
 
-    // 2. 确保 public schema 存在（失败则后续步骤全部无意义，直接返回错误）
+    // 2. 判定是否需要初始化：库已存在且核心表齐全 → 直接返回，不跑任何建表 / 迁移 / 种子
+    let core_table_exists: bool =
+        sqlx::query_scalar::<_, bool>("SELECT to_regclass('public.sys_user') IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap_or(false);
+    let force = init_on_existing();
+    if !should_run_init(created, core_table_exists, force) {
+        tracing::info!(
+            "数据库 '{}' 已存在且核心表齐全（public.sys_user），跳过初始化（建表/迁移/种子均未执行）；\
+             如需强制初始化请设置 PG_INIT_ON_EXISTING=true",
+            database_name
+        );
+        // 仍预热「租户 id → schema」缓存（只读查询，不写任何数据），
+        // 保证跳过初始化后多租户路由与之前一致。
+        if let Err(error) = preload_schema_cache(&pool).await {
+            tracing::warn!("跳过初始化时预热 schema 缓存失败: {:#}", error);
+        }
+        return Ok(());
+    }
+    if force && !created {
+        tracing::warn!(
+            "PG_INIT_ON_EXISTING=true，已存在的库 '{}' 仍将执行全量初始化",
+            database_name
+        );
+    } else if !created && !core_table_exists {
+        tracing::warn!(
+            "数据库 '{}' 已存在但缺少核心表（public.sys_user），按空库执行全量初始化",
+            database_name
+        );
+    } else {
+        tracing::info!("数据库 '{}' 为本次新建，开始全量初始化", database_name);
+    }
+
+    // 3. 确保 public schema 存在（失败则后续步骤全部无意义，直接返回错误）
     tracing::info!("正在确保 public schema 存在...");
     sqlx::query("CREATE SCHEMA IF NOT EXISTS public")
         .execute(&pool)
@@ -1389,6 +1460,18 @@ pub async fn init_postgres_database_from_env() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_run_init_only_for_new_or_empty_database() {
+        // 新建库 → 必须初始化
+        assert!(should_run_init(true, false, false));
+        // 已存在且核心表齐全 → 跳过（本次改造的核心行为）
+        assert!(!should_run_init(false, true, false));
+        // 已存在但缺核心表（手工建的裸库）→ 仍初始化
+        assert!(should_run_init(false, false, false));
+        // PG_INIT_ON_EXISTING=true → 任何情况都初始化
+        assert!(should_run_init(false, true, true));
+    }
 
     #[test]
     fn test_postgres_config_default() {

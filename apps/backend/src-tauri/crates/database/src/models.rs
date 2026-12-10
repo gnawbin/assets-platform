@@ -275,7 +275,6 @@ pub struct IntangibleAssets {
     pub id: i64, //主键，唯一标识一条软资产扩展记录
     #[serde(serialize_with = "i64_to_string")]
     pub asset_id: i64, //外键，关联资产主表（assets）id，一对一关联，软删除主表时同步软删除该记录
-    pub intangible_type: String, //无形资产类型：software/patent/trademark/copyright/franchise
     pub register_no: Option<String>, //注册号，软件著作权登记号、专利号、商标注册号等，无形资产特有
     pub register_owner: Option<String>, //权利人，无形资产特有，记录软件著作权的著作权人、专利的专利权人等
     pub register_date: Option<NaiveDateTime>, //注册日期，无形资产特有
@@ -1416,6 +1415,95 @@ pub struct OpsSshSession {
     pub bytes_out: i64, //目标主机 → 客户端
     pub exit_code: Option<i32>,
     pub error: Option<String>, //失败原因（不含凭证）
+}
+
+/// SFTP 文件操作审计实体
+/// 对应表：{schema}.ops_ssh_file_op
+///
+/// 与 `ops_ssh_session` 分开：终端会话是长连接（opening → active → closed），
+/// 文件操作是一请求一连接（running → success / failed / aborted）。
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct OpsSshFileOp {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub target_id: i64, //软引用 ops_ssh_target.id
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub user_id: i64,
+    pub op: String,            //mkdir / rename / delete / upload / download
+    pub path: String,          //操作路径（规范化后的绝对路径）
+    pub new_path: Option<String>, //rename 的目标路径
+    pub bytes: i64,            //实际传输字节数
+    pub state: String,         //running / success / failed / aborted
+    pub error: Option<String>, //失败原因（不含凭证 / 不含文件内容）
+    pub client_ip: Option<String>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+/// 图形远程桌面目标（VNC / RDP）
+/// 对应表：{schema}.ops_desktop_target
+///
+/// 平台只做「WebSocket 与 TCP 字节中继」，协议服务端由目标机自带
+/// （xrdp / tigervnc-server / Windows RDP），所以本实体没有任何协议字段。
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct OpsDesktopTarget {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64, //主键
+    pub target_name: String, //目标别名（同租户内唯一）
+    pub protocol: String,    //协议：vnc / rdp（决定默认端口与前端渲染组件）
+    pub host: String,        //目标 IP 或主机名（不含 scheme / 端口）
+    pub port: i32,           //vnc 默认 5900 / rdp 默认 3389
+    /// 凭证密文：只进不出，禁止序列化下发
+    #[serde(skip)]
+    pub auth_config_enc: Option<String>,
+    pub credential_hint: Option<String>, //凭证提示（绝不含明文）
+    pub view_only: i16,                  //1=前端强制只读（服务端字节透明，不强制）
+    pub max_sessions: i32,               //单目标并发上限
+    pub connect_timeout_secs: i32,       //连接超时（秒）
+    #[serde(
+        serialize_with = "opt_i64_to_string",
+        deserialize_with = "opt_i64_from_string"
+    )]
+    pub asset_id: Option<i64>, //软引用资产台账
+    pub description: Option<String>,
+    pub enabled: i16,                             //启用标记：1=启用 0=停用
+    pub last_connected_at: Option<DateTime<Utc>>, //最近一次成功连接时间
+    pub last_error: Option<String>,               //最近一次失败原因
+    #[serde(
+        serialize_with = "opt_i64_to_string",
+        deserialize_with = "opt_i64_from_string"
+    )]
+    pub created_by: Option<i64>,
+    pub created_at: Option<DateTime<Utc>>,
+    #[serde(
+        serialize_with = "opt_i64_to_string",
+        deserialize_with = "opt_i64_from_string"
+    )]
+    pub updated_by: Option<i64>,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub deleted: Option<i16>, //软删除标记：0=未删除 1=已删除
+}
+
+/// 图形远程桌面会话审计实体
+/// 对应表：{schema}.ops_desktop_session
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct OpsDesktopSession {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub target_id: i64, //软引用 ops_desktop_target.id
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub user_id: i64, //发起会话的用户
+    pub protocol: String, //vnc / rdp
+    pub state: String,    //opening / active / closed / failed
+    pub client_ip: Option<String>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub bytes_in: i64,             //客户端 → 目标机
+    pub bytes_out: i64,            //目标机 → 客户端
+    pub close_reason: Option<String>, //client_closed / target_closed / idle_timeout / forced / error
+    pub error: Option<String>,     //失败原因（不含凭证）
 }
 
 /// SSH 主机监控历史采样实体

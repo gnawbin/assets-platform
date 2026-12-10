@@ -31,8 +31,10 @@ parser.workspace = true
 ops = {workspace = true, features = ["docker", "k8s"]}
 # 容器终端（exec）独立 crate：Docker + K8s backend，绝不复用只读采集链路
 ops-exec.workspace = true
+# 图形远程桌面（VNC / RDP）：目标准入校验 + 建连 + 探活；字节泵在 api 层，会话与审计在本 crate
+remote-desktop.workspace = true
 # 远程终端传输（SSH）：本 crate 一次性打开 ssh feature，api / tauri 层共享
-remote-shell = {workspace = true, features = ["ssh"]}
+remote-shell = {workspace = true, features = ["ssh", "sftp"]}
 rand.workspace = true
 reqwest.workspace = true
 # 混合路由检索内核（路由决策 / RRF 融合 / 通道端口）；IO 适配器在本 crate 的

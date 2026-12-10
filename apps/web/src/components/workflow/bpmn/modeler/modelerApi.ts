@@ -21,6 +21,7 @@ import {
     readUserTaskAssignee,
 } from '../mapping/helpers';
 import { classifyBpmnElement, isExecutableBpmnType } from '../mapping/nodeKinds';
+import { topicForEngine } from '../mapping/zeebeDialect';
 import { ENGINE_CONFIG_TYPE } from '../moddle/assetsModdle';
 import {
     createBusinessObjectByPresetId,
@@ -159,6 +160,15 @@ export function createModelerApi(modeler: any): BpmnCanvasApi {
         }
         if (fields.wfType !== undefined && element.businessObject?.$type === 'bpmn:CallActivity') {
             modeling.updateProperties(element, { calledElement: fields.wfType });
+        }
+        // ServiceTask 同时写入 data-topic：让 BPMN XML 自带执行语义，
+        // 后端才能从「IR 优先」切到「XML 为唯一真源」（文档 §15.1 第 2 条）。
+        if (element.businessObject?.$type === 'bpmn:ServiceTask') {
+            const merged = { ...readEngineFields(element.businessObject), ...fields };
+            const topic = topicForEngine(merged, asString(element.businessObject.id));
+            if (topic) {
+                modeling.updateProperties(element, { 'data-topic': topic });
+            }
         }
         // 审批人同时写到标准 UserTask 的 data-assignee，保证导出的 BPMN 单独部署也能识别
         if (element.businessObject?.$type === 'bpmn:UserTask') {

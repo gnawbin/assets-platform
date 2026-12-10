@@ -6,7 +6,7 @@
  */
 
 import type { WorkflowDefinition, WorkflowNode, WorkflowNodeType } from '@/services/workflowService';
-import type { EngineFields, ElementKind, ValidationIssue } from '../types';
+import type { BpmnDialect, EngineFields, ElementKind, ValidationIssue } from '../types';
 
 // ======================== 常量 ========================
 
@@ -141,6 +141,10 @@ export function parseConditionExpression(expression: string | undefined | null):
     let body = expression.trim();
     const wrapped = body.match(/^\$\{(.*)\}$/s);
     if (wrapped) body = wrapped[1].trim();
+    // Camunda 8 / FEEL：以 ` = ` 开头表示 FEEL 表达式；这里统一归一化成 assets 的写法
+    if (body.startsWith('=')) {
+        body = normalizeFeelExpression(body).trim();
+    }
     if (!body) return null;
 
     const isEmpty = body.match(/^isEmpty\(\s*([A-Za-z_$][\w$.[\]]*)\s*\)$/);
@@ -189,6 +193,117 @@ export function formatConditionExpression(field: string, operator: string, value
     if (operator === 'contains') return `\${contains(${target}, ${formatLiteral(value)})}`;
 
     return `\${${target} ${operator} ${formatLiteral(value)}}`;
+}
+
+/** FEEL 字面量：字符串用双引号（FEEL 规范），其余与 JS 字面量一致 */
+export function formatFeelLiteral(value: unknown): string {
+    if (value === null || value === undefined) return 'null';
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    if (typeof value === 'object') return `"${JSON.stringify(value).replace(/"/g, '\\"')}"`;
+    return `"${String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+/**
+ * 把 FEEL 表达式归一化成 assets（`${...}` 内部）的写法。
+ *
+ * 只做「机械等价」的替换，不翻译自由表达式：
+ * - `contains(x, "y")` → `contains(x, 'y')`
+ * - `x = null` → `isEmpty(x)`
+ * - 单等号比较 `x = "y"` → `x == "y"`（不触碰 `==` / `>=` / `<=` / `!=`）
+ */
+export function normalizeFeelExpression(expression: string): string {
+    let body = expression.replace(/^=\s*/, '').trim();
+    if (!body) return '';
+
+    body = body.replace(
+        /contains\(\s*([A-Za-z_$][\w$.[\]]*)\s*,\s*(?:"([^"]*)"|'([^']*)')\s*\)/g,
+        (_match, field: string, doubleQuoted?: string, singleQuoted?: string) =>
+            `contains(${field}, '${doubleQuoted ?? singleQuoted ?? ''}')`
+    );
+
+    const isNull = body.match(/^([A-Za-z_$][\w$.[\]]*)\s*=\s*null$/);
+    if (isNull) return `isEmpty(${isNull[1]})`;
+
+    return body.replace(/(^|[^<>!=])=(?!=)/g, '$1==');
+}
+
+/**
+ * 按目标方言生成 conditionExpression。
+ *
+ * - `assets`：`${amount > 100}`（bpmninja / bpmn-parser 识别）
+ * - `zeebe`：`= amount > 100`（Camunda 8 FEEL；等值比较用单 `=`）
+ */
+export function formatCondition(
+    dialect: BpmnDialect,
+    field: string,
+    operator: string,
+    value: unknown
+): string {
+    const target = field.trim();
+    if (!target) return '';
+    if (dialect === 'assets') return formatConditionExpression(target, operator, value);
+
+    if (operator === 'is_empty') return `= ${target} = null`;
+    if (operator === 'contains') return `= contains(${target}, ${formatFeelLiteral(value)})`;
+    const feelOperator = operator === '==' ? '=' : operator;
+    return `= ${target} ${feelOperator} ${formatFeelLiteral(value)}`;
+}
+
+/** 从 BPMN XML 嗅探扩展方言（存在 `xmlns:zeebe` 或 `zeebe:` 前缀即判定为 Camunda 8 方言） */
+export function detectDialect(xml: string): BpmnDialect {
+    if (!xml || !xml.trim()) return 'assets';
+    return /xmlns:zeebe\s*=|\bzeebe:/.test(xml) ? 'zeebe' : 'assets';
+}
+
+/**
+ * 目标方言下的**导出前校验**（D5：脚本任务硬失败）。
+ *
+ * 只覆盖「无法在目标引擎等价表达」的项；可降级的差异给 warning。
+ * `assets` 方言沿用原有的 `validateDefinition()`，本函数直接返回空。
+ */
+export function validateForDialect(
+    definition: WorkflowDefinition,
+    dialect: BpmnDialect
+): ValidationIssue[] {
+    if (dialect !== 'zeebe') return [];
+
+    const issues: ValidationIssue[] = [];
+    definition.nodes.forEach((node) => {
+        const config = asRecord(node.config);
+
+        if (node.type === 'code') {
+            issues.push({
+                level: 'error',
+                elementId: node.id,
+                message: `脚本任务「${node.label}」使用 Rhai，仅 bpmninja 可执行；导出 Camunda 8 需改为 job worker 节点。`,
+            });
+        }
+
+        if (node.type === 'trigger') {
+            const triggerType = asString(config.trigger_type);
+            const isMessage = triggerType === 'webhook' || triggerType === 'message';
+            if (isMessage && !asString(config.correlation_key)) {
+                issues.push({
+                    level: 'error',
+                    elementId: node.id,
+                    message: `消息触发的开始事件「${node.label}」缺少 correlationKey，Camunda 8 无法部署消息订阅。`,
+                });
+            }
+        }
+
+        if (node.type === 'approval') {
+            const approvalType = asString(config.approval_type, 'single');
+            if (approvalType === 'all' || approvalType === 'any') {
+                issues.push({
+                    level: 'warning',
+                    elementId: node.id,
+                    message: `人工审批「${node.label}」的会签/或签由平台审批组（workflow_approval_group）实现；Camunda 8 侧只会创建一个单人 UserTask。`,
+                });
+            }
+        }
+    });
+
+    return issues;
 }
 
 // ======================== IR 工具 ========================
@@ -594,6 +709,12 @@ export function readEngineFields(businessObject: any): EngineFields {
         approvalTitle: asString(readModdleValue(config, 'approvalTitle')) || undefined,
         approvalDescription: asString(readModdleValue(config, 'approvalDescription')) || undefined,
         approvalVariable: asString(readModdleValue(config, 'approvalVariable')) || undefined,
+        // Camunda 8 专有字段（平台侧仅记录 / 导出时使用）
+        candidateGroups: asString(readModdleValue(config, 'candidateGroups')) || undefined,
+        formKey: asString(readModdleValue(config, 'formKey')) || undefined,
+        correlationKey: asString(readModdleValue(config, 'correlationKey')) || undefined,
+        retries: asNumber(readModdleValue(config, 'retries')),
+        timeout: asNumber(readModdleValue(config, 'timeout')),
     };
 }
 

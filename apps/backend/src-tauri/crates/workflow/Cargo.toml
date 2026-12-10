@@ -23,3 +23,9 @@ tokio.workspace = true
 tracing.workspace = true
 utils.workspace = true
 uuid = { workspace = true, features = ["serde"] }
+# camunda8 适配器专用（feature 关闭时不参与编译）
+reqwest = { workspace = true, optional = true }
+
+[features]
+# Camunda 8 适配器（默认关闭）：关闭时代码不参与编译，桌面端二进制与编译时长零变化
+camunda8 = ["dep:reqwest"]

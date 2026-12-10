@@ -69,7 +69,22 @@ export interface EngineFields {
     approvalTitle?: string;
     approvalDescription?: string;
     approvalVariable?: string;
+    /** 候选组（Camunda 8 `zeebe:assignmentDefinition@candidateGroups`，逗号分隔） */
+    candidateGroups?: string;
+    /** 表单 ID（Camunda 8 `zeebe:formDefinition@formId`，8.6+） */
+    formKey?: string;
+    /** 消息关联键（Camunda 8 `zeebe:subscription@correlationKey`；bpmninja 无此概念） */
+    correlationKey?: string;
+    /** ServiceTask 重试次数（Camunda 8 `zeebe:taskDefinition@retries`，默认 3） */
+    retries?: number;
+    /** ServiceTask 超时（秒，仅 Camunda 8 taskHeaders 透传） */
+    timeout?: number;
+    /** 目标方言（导出/导入时记录，`assets` 默认） */
+    dialect?: BpmnDialect;
 }
+
+/** BPMN 扩展方言：`assets` = 平台/ bpmninja；`zeebe` = Camunda 8 */
+export type BpmnDialect = 'assets' | 'zeebe';
 
 /** 连线信息（用于条件分支展示 / 投影） */
 export interface ElementFlowInfo {

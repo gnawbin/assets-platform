@@ -157,7 +157,6 @@ CREATE INDEX IF NOT EXISTS idx_hard_asset ON {schema}.hard_assets (asset_id);
 CREATE TABLE IF NOT EXISTS {schema}.intangible_assets (
     id BIGINT PRIMARY KEY,
     asset_id BIGINT NOT NULL REFERENCES {schema}.assets(id) ON DELETE CASCADE,
-    intangible_type VARCHAR(50) NOT NULL,
     register_no VARCHAR(100),
     register_owner VARCHAR(255),
     register_date TIMESTAMP WITH TIME ZONE,
@@ -187,8 +186,6 @@ COMMENT ON TABLE {schema}.intangible_assets IS '无形资产表';
 COMMENT ON COLUMN {schema}.intangible_assets.id IS '主键ID';
 
 COMMENT ON COLUMN {schema}.intangible_assets.asset_id IS '关联资产主表ID';
-
-COMMENT ON COLUMN {schema}.intangible_assets.intangible_type IS '无形资产类型：software/patent/trademark/copyright/franchise';
 
 COMMENT ON COLUMN {schema}.intangible_assets.register_no IS '注册号/专利号/商标号';
 
@@ -1000,7 +997,16 @@ CREATE TABLE IF NOT EXISTS {schema}.workflow (
     last_executed_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    deleted SMALLINT NOT NULL DEFAULT 0
+    deleted SMALLINT NOT NULL DEFAULT 0,
+    -- ===== 工作流引擎字段（原 tenant_workflow_migration.sql，基线全量直接建出）=====
+    bpmn_xml TEXT,
+    -- 引擎键统一 TEXT：bpmninja 写 UUID 串，Camunda 8 写 int64 串
+    engine_definition_key TEXT,
+    engine_version INT,
+    definition_hash TEXT,
+    -- 声明的执行引擎 / BPMN 扩展方言（默认 bpmninja + assets）
+    engine_type TEXT NOT NULL DEFAULT 'bpmninja',
+    model_dialect TEXT NOT NULL DEFAULT 'assets'
 );
 
 COMMENT ON TABLE {schema}.workflow IS 'AI 工作流模板定义';
@@ -1035,7 +1041,19 @@ CREATE TABLE IF NOT EXISTS {schema}.workflow_execution (
     total_cost DECIMAL(12,6),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     finished_at TIMESTAMPTZ,
-    deleted SMALLINT NOT NULL DEFAULT 0
+    deleted SMALLINT NOT NULL DEFAULT 0,
+    -- ===== 工作流引擎字段（原 tenant_workflow_migration.sql，基线全量直接建出）=====
+    engine_instance_id TEXT,
+    engine_definition_key TEXT,
+    current_node_id VARCHAR(255),
+    agent_thread_id TEXT,
+    waiting_task_id TEXT,
+    interrupt_payload JSONB,
+    bpmn_status TEXT,
+    engine_scope TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    -- 实际执行引擎（回退场景写实际值）与声明引擎区分
+    engine_type TEXT NOT NULL DEFAULT 'bpmninja'
 );
 
 COMMENT ON TABLE {schema}.workflow_execution IS 'AI 工作流执行记录';
@@ -1051,3 +1069,572 @@ CREATE INDEX IF NOT EXISTS idx_wfe_user ON {schema}.workflow_execution(user_id, 
 CREATE INDEX IF NOT EXISTS idx_wfe_status ON {schema}.workflow_execution(status, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_wfe_time ON {schema}.workflow_execution(created_at DESC);
+
+-- ==============================
+-- 【全量基线补齐 · 2026-12-09】
+-- 以下表原先只存在于增量脚本（tenant_workflow_migration.sql / ops_module_migration.sql /
+-- terminal_module_migration.sql / task_queue_migration.sql）；补全后**新建租户只跑
+-- tenant_tables.sql 即可得到完整结构**。存量租户升级仍由对应 migration 脚本负责。
+-- 全部 IF NOT EXISTS，重复执行安全；引擎键统一 TEXT，bpmn_engine_* 保持 UUID。
+-- ==============================
+
+-- 30. 工作流引擎持久化（bpmninja 私有，按索引列过滤；引擎对象统一存 JSONB）
+CREATE TABLE IF NOT EXISTS {schema}.bpmn_engine_object (
+    kind TEXT NOT NULL,
+    id UUID NOT NULL,
+    instance_id UUID,
+    definition_key UUID,
+    business_key TEXT,
+    topic TEXT,
+    worker_id TEXT,
+    lock_expiration TIMESTAMPTZ,
+    data JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (kind, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_bpmn_obj_instance ON {schema}.bpmn_engine_object(instance_id);
+
+CREATE INDEX IF NOT EXISTS idx_bpmn_obj_topic ON {schema}.bpmn_engine_object(kind, topic);
+
+CREATE INDEX IF NOT EXISTS idx_bpmn_obj_lock ON {schema}.bpmn_engine_object(lock_expiration);
+
+CREATE TABLE IF NOT EXISTS {schema}.bpmn_engine_history (
+    id UUID PRIMARY KEY,
+    instance_id UUID NOT NULL,
+    event_type TEXT,
+    node_id TEXT,
+    timestamp TIMESTAMPTZ NOT NULL,
+    data JSONB NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bpmn_history_instance ON {schema}.bpmn_engine_history(instance_id, timestamp);
+
+CREATE TABLE IF NOT EXISTS {schema}.bpmn_engine_file (
+    object_key TEXT PRIMARY KEY,
+    data BYTEA NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS {schema}.bpmn_engine_completed (
+    instance_id UUID PRIMARY KEY,
+    data JSONB NOT NULL
+);
+
+-- 31. 多用户审批组与投票（引擎键 TEXT：bpmninja UUID 串 / Camunda 8 int64 串）
+CREATE TABLE IF NOT EXISTS {schema}.workflow_approval_group (
+    id BIGINT PRIMARY KEY,
+    execution_id BIGINT NOT NULL,
+    instance_id TEXT NOT NULL,
+    engine_task_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    approval_type TEXT NOT NULL,
+    reject_action TEXT NOT NULL DEFAULT 'terminate',
+    members JSONB NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    engine_type TEXT NOT NULL DEFAULT 'bpmninja',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_approval_group_task ON {schema}.workflow_approval_group(engine_task_id);
+
+CREATE INDEX IF NOT EXISTS idx_approval_group_execution ON {schema}.workflow_approval_group(execution_id, node_id);
+
+CREATE TABLE IF NOT EXISTS {schema}.workflow_approval_vote (
+    id BIGINT PRIMARY KEY,
+    group_id BIGINT NOT NULL,
+    engine_task_id TEXT NOT NULL,
+    user_id BIGINT NOT NULL,
+    approved BOOLEAN NOT NULL,
+    comment TEXT,
+    engine_type TEXT NOT NULL DEFAULT 'bpmninja',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_approval_vote_task_user ON {schema}.workflow_approval_vote(engine_task_id, user_id);
+
+CREATE INDEX IF NOT EXISTS idx_approval_vote_group ON {schema}.workflow_approval_vote(group_id, created_at);
+
+-- 32. Agent checkpoint（adk-graph Checkpointer）与运行记录
+CREATE TABLE IF NOT EXISTS {schema}.workflow_agent_checkpoint (
+    thread_id TEXT NOT NULL,
+    checkpoint_id TEXT NOT NULL,
+    data JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (thread_id, checkpoint_id)
+);
+
+COMMENT ON TABLE {schema}.workflow_agent_checkpoint IS 'adk-graph Agent 线程快照，支持进程重启后恢复中断';
+
+CREATE INDEX IF NOT EXISTS idx_agent_checkpoint_thread ON {schema}.workflow_agent_checkpoint(thread_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS {schema}.workflow_agent_run (
+    id BIGSERIAL PRIMARY KEY,
+    execution_id BIGINT NOT NULL,
+    node_id TEXT NOT NULL,
+    engine_task_id TEXT,
+    thread_id TEXT NOT NULL,
+    checkpoint_id TEXT,
+    status TEXT NOT NULL,
+    config JSONB,
+    state JSONB,
+    interrupt JSONB,
+    engine_type TEXT NOT NULL DEFAULT 'bpmninja',
+    started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    finished_at TIMESTAMPTZ
+);
+
+COMMENT ON TABLE {schema}.workflow_agent_run IS 'Agent 单次运行记录，engine_task_id 唯一用于 worker 幂等';
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_run_task ON {schema}.workflow_agent_run(engine_task_id);
+
+CREATE INDEX IF NOT EXISTS idx_agent_run_execution ON {schema}.workflow_agent_run(execution_id, started_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_agent_run_thread ON {schema}.workflow_agent_run(thread_id);
+
+-- 33. 运维采集（Docker / Swarm / Kubernetes，原 ops_module_migration.sql）
+--     不修改 assets / asset_category 任何列，采集资源与台账通过 asset_ops_link 关联。
+CREATE TABLE IF NOT EXISTS {schema}.ops_connection (
+    id BIGINT PRIMARY KEY,
+    connection_name VARCHAR(100) NOT NULL,
+    provider VARCHAR(32) NOT NULL,
+    endpoint VARCHAR(255) NOT NULL,
+    auth_type VARCHAR(32) NOT NULL,
+    auth_config_enc TEXT,
+    credential_hint VARCHAR(255),
+    namespace VARCHAR(128),
+    timeout_secs INTEGER NOT NULL DEFAULT 15,
+    docker_api_version VARCHAR(16),
+    max_items INTEGER NOT NULL DEFAULT 20000,
+    poll_interval_secs INTEGER NOT NULL DEFAULT 300,
+    enabled SMALLINT NOT NULL DEFAULT 1,
+    last_collect_at TIMESTAMPTZ,
+    last_error TEXT,
+    -- 容器终端连接级开关（默认关闭；需同时满足环境开关与 ops:terminal:exec 权限点）
+    exec_enabled SMALLINT NOT NULL DEFAULT 0,
+    created_by BIGINT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_by BIGINT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deleted SMALLINT NOT NULL DEFAULT 0
+);
+
+COMMENT ON TABLE {schema}.ops_connection IS '运维采集连接配置（凭证为 AES-256-GCM 密文，密钥来自 LLM_KEY_ENCRYPT_KEY）';
+
+COMMENT ON COLUMN {schema}.ops_connection.provider IS '采集来源：docker / swarm / k8s';
+
+COMMENT ON COLUMN {schema}.ops_connection.endpoint IS '端点：local:// / tcp://host:2375 / https://host:2376 / https://apiserver:6443';
+
+COMMENT ON COLUMN {schema}.ops_connection.auth_type IS '认证方式稳定编码：local_socket/plain_tcp/mutual_tls/mutual_tls_inline/kubeconfig_file/kubeconfig_inline/direct';
+
+COMMENT ON COLUMN {schema}.ops_connection.auth_config_enc IS '凭证密文（AuthKind 的 JSON 序列化后 AES-GCM 加密），无凭证的认证方式为 NULL';
+
+COMMENT ON COLUMN {schema}.ops_connection.credential_hint IS '凭证提示（如 CA/证书/私钥已就绪），绝不含明文';
+
+COMMENT ON COLUMN {schema}.ops_connection.max_items IS '单类资源采集上限，防止超大集群拖垮进程';
+
+COMMENT ON COLUMN {schema}.ops_connection.poll_interval_secs IS '轮询间隔（秒），供后续调度器使用';
+
+COMMENT ON COLUMN {schema}.ops_connection.exec_enabled IS '是否允许容器终端（0=禁止 1=允许；默认 0）';
+
+CREATE UNIQUE INDEX IF NOT EXISTS uk_ops_connection_name
+    ON {schema}.ops_connection(connection_name) WHERE deleted = 0;
+
+CREATE INDEX IF NOT EXISTS idx_ops_connection_provider
+    ON {schema}.ops_connection(provider) WHERE deleted = 0;
+
+CREATE TABLE IF NOT EXISTS {schema}.asset_ops_link (
+    id BIGINT PRIMARY KEY,
+    connection_id BIGINT NOT NULL,
+    provider VARCHAR(32) NOT NULL,
+    resource_uid VARCHAR(255) NOT NULL,
+    resource_kind VARCHAR(50) NOT NULL,
+    display_name VARCHAR(255),
+    asset_id BIGINT,
+    status_snapshot VARCHAR(32),
+    raw_state VARCHAR(64),
+    parent_uid VARCHAR(255),
+    attributes JSONB,
+    first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_by BIGINT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deleted SMALLINT NOT NULL DEFAULT 0
+);
+
+COMMENT ON TABLE {schema}.asset_ops_link IS '采集资源与资产台账的关联（唯一键 connection_id + resource_uid；asset_id 为空表示尚未归档）';
+
+COMMENT ON COLUMN {schema}.asset_ops_link.resource_uid IS '资源唯一字符串，对应 ops::ResourceRecord::uid()';
+
+COMMENT ON COLUMN {schema}.asset_ops_link.resource_kind IS '归一化资源类型：container/image/pod/node/...';
+
+COMMENT ON COLUMN {schema}.asset_ops_link.asset_id IS '关联的资产台账主键，未归档为 NULL（台账表结构不做任何变更）';
+
+COMMENT ON COLUMN {schema}.asset_ops_link.status_snapshot IS '最近一次采集的归一化状态；完整采集后本次未出现的资源置 gone';
+
+COMMENT ON COLUMN {schema}.asset_ops_link.attributes IS '采集到的关键属性（端口、镜像摘要、副本数等）';
+
+CREATE UNIQUE INDEX IF NOT EXISTS uk_asset_ops_link_uid
+    ON {schema}.asset_ops_link(connection_id, resource_uid);
+
+CREATE INDEX IF NOT EXISTS idx_asset_ops_link_asset
+    ON {schema}.asset_ops_link(asset_id);
+
+CREATE INDEX IF NOT EXISTS idx_asset_ops_link_seen
+    ON {schema}.asset_ops_link(last_seen_at DESC);
+
+CREATE TABLE IF NOT EXISTS {schema}.ops_terminal_session (
+    id             BIGINT PRIMARY KEY,
+    provider       VARCHAR(16) NOT NULL,
+    connection_id  BIGINT NOT NULL,
+    target_kind    VARCHAR(16) NOT NULL,
+    container_uid  VARCHAR(255),
+    namespace      VARCHAR(255),
+    pod_name       VARCHAR(255),
+    container_name VARCHAR(255),
+    shell          VARCHAR(64),
+    user_id        BIGINT NOT NULL,
+    state          VARCHAR(16) NOT NULL,
+    client_ip      VARCHAR(64),
+    started_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ended_at       TIMESTAMPTZ,
+    bytes_in       BIGINT NOT NULL DEFAULT 0,
+    bytes_out      BIGINT NOT NULL DEFAULT 0,
+    exit_code      INT,
+    error          TEXT,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE {schema}.ops_terminal_session IS '容器终端会话审计（谁 / 何时 / 哪个连接与容器 / shell / 字节数 / 退出码）；真正的 exec 会话只存在于持有它的进程内';
+
+COMMENT ON COLUMN {schema}.ops_terminal_session.provider IS '来源：docker / k8s';
+
+COMMENT ON COLUMN {schema}.ops_terminal_session.connection_id IS '软引用 ops_connection.id（不建外键，避免软删阻塞）';
+
+COMMENT ON COLUMN {schema}.ops_terminal_session.target_kind IS '目标类型：docker_container / k8s_pod';
+
+COMMENT ON COLUMN {schema}.ops_terminal_session.container_uid IS 'Docker 容器 Id（与 asset_ops_link.resource_uid 同口径）';
+
+COMMENT ON COLUMN {schema}.ops_terminal_session.namespace IS 'K8s 命名空间';
+
+COMMENT ON COLUMN {schema}.ops_terminal_session.pod_name IS 'K8s Pod 名';
+
+COMMENT ON COLUMN {schema}.ops_terminal_session.container_name IS '容器名（Docker / K8s 都有；K8s 多容器必填）';
+
+COMMENT ON COLUMN {schema}.ops_terminal_session.shell IS '实际使用的 shell（白名单命中项）';
+
+COMMENT ON COLUMN {schema}.ops_terminal_session.state IS '会话状态：opening / active / closed / failed';
+
+COMMENT ON COLUMN {schema}.ops_terminal_session.bytes_in IS '客户端 → 容器 的累计字节数';
+
+COMMENT ON COLUMN {schema}.ops_terminal_session.bytes_out IS '容器 → 客户端 的累计字节数';
+
+COMMENT ON COLUMN {schema}.ops_terminal_session.error IS '失败原因（不含终端输出）';
+
+CREATE INDEX IF NOT EXISTS idx_ops_terminal_session_conn
+    ON {schema}.ops_terminal_session(connection_id, started_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_ops_terminal_session_user
+    ON {schema}.ops_terminal_session(user_id, started_at DESC);
+
+-- 34. 运维终端 SSH（原 terminal_module_migration.sql）
+--     不修改 ops_connection / assets / asset_category 任何列（SSH 主机与采集连接是两套生命周期）。
+CREATE TABLE IF NOT EXISTS {schema}.ops_ssh_target (
+    id BIGINT PRIMARY KEY,
+    target_name VARCHAR(100) NOT NULL,
+    host VARCHAR(255) NOT NULL,
+    port INTEGER NOT NULL DEFAULT 22,
+    username VARCHAR(128) NOT NULL,
+    auth_type VARCHAR(32) NOT NULL,
+    auth_config_enc TEXT,
+    credential_hint VARCHAR(128),
+    host_key_fingerprint VARCHAR(128),
+    strict_host_key_check SMALLINT NOT NULL DEFAULT 1,
+    asset_id BIGINT,
+    description TEXT,
+    connect_timeout_secs INTEGER NOT NULL DEFAULT 10,
+    enabled SMALLINT NOT NULL DEFAULT 1,
+    last_connected_at TIMESTAMPTZ,
+    last_error TEXT,
+    -- 1 = 允许对该主机远程 kill 进程（默认 0，配合 SSH_PROCESS_KILL_ENABLED 与权限点 ssh:process:kill）
+    allow_process_kill SMALLINT NOT NULL DEFAULT 0,
+    created_by BIGINT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_by BIGINT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deleted SMALLINT NOT NULL DEFAULT 0
+);
+
+COMMENT ON TABLE {schema}.ops_ssh_target IS 'SSH 主机配置（凭证为 AES-256-GCM 密文，密钥来自 LLM_KEY_ENCRYPT_KEY）';
+
+COMMENT ON COLUMN {schema}.ops_ssh_target.target_name IS '主机别名，同租户内唯一（deleted = 0）';
+
+COMMENT ON COLUMN {schema}.ops_ssh_target.host IS '主机名或 IP，不含 scheme / 端口';
+
+COMMENT ON COLUMN {schema}.ops_ssh_target.auth_type IS '认证方式稳定编码：password / private_key';
+
+COMMENT ON COLUMN {schema}.ops_ssh_target.auth_config_enc IS '凭证密文（{"password"} 或 {"private_key_pem","passphrase"} 的 AES-GCM 密文），只进不出';
+
+COMMENT ON COLUMN {schema}.ops_ssh_target.credential_hint IS '凭证提示（如「密码（已配置）」），绝不含明文';
+
+COMMENT ON COLUMN {schema}.ops_ssh_target.host_key_fingerprint IS 'TOFU 固定的主机指纹，形如 SHA256:xxxx；为空表示只扫描不校验';
+
+COMMENT ON COLUMN {schema}.ops_ssh_target.strict_host_key_check IS '1 = 必须与 host_key_fingerprint 逐字匹配；0 = 允许首连记录';
+
+COMMENT ON COLUMN {schema}.ops_ssh_target.asset_id IS '软引用资产台账，未绑定为 NULL（不建外键）';
+
+COMMENT ON COLUMN {schema}.ops_ssh_target.connect_timeout_secs IS '连接 / 握手超时（秒），服务层再夹到 3..=60';
+
+CREATE UNIQUE INDEX IF NOT EXISTS uk_ops_ssh_target_name
+    ON {schema}.ops_ssh_target(target_name) WHERE deleted = 0;
+
+CREATE INDEX IF NOT EXISTS idx_ops_ssh_target_asset
+    ON {schema}.ops_ssh_target(asset_id) WHERE deleted = 0;
+
+CREATE TABLE IF NOT EXISTS {schema}.ops_ssh_session (
+    id BIGINT PRIMARY KEY,
+    target_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    state VARCHAR(16) NOT NULL,
+    client_ip VARCHAR(64),
+    started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ended_at TIMESTAMPTZ,
+    bytes_in BIGINT NOT NULL DEFAULT 0,
+    bytes_out BIGINT NOT NULL DEFAULT 0,
+    exit_code INTEGER,
+    error TEXT
+);
+
+COMMENT ON TABLE {schema}.ops_ssh_session IS 'SSH 会话审计（谁 / 何时 / 哪台 / 字节数 / 退出码）；真正的连接只存在于持有它的进程内';
+
+COMMENT ON COLUMN {schema}.ops_ssh_session.target_id IS '软引用 ops_ssh_target.id（不建外键，避免软删阻塞）';
+
+COMMENT ON COLUMN {schema}.ops_ssh_session.state IS '会话状态：opening / active / closed / failed';
+
+COMMENT ON COLUMN {schema}.ops_ssh_session.bytes_in IS '客户端 → 目标主机 的累计字节数';
+
+COMMENT ON COLUMN {schema}.ops_ssh_session.bytes_out IS '目标主机 → 客户端 的累计字节数';
+
+COMMENT ON COLUMN {schema}.ops_ssh_session.error IS '失败原因（主机不可达 / 认证失败 / 指纹不匹配等），不含凭证';
+
+CREATE INDEX IF NOT EXISTS idx_ops_ssh_session_user
+    ON {schema}.ops_ssh_session(user_id, started_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_ops_ssh_session_target
+    ON {schema}.ops_ssh_session(target_id, started_at DESC);
+
+-- 34.3 主机监控历史采样（内存 / 磁盘 / 系统 / 进程 / 网络趋势）
+CREATE TABLE IF NOT EXISTS {schema}.ops_ssh_monitor_sample (
+    id BIGINT PRIMARY KEY,
+    target_id BIGINT NOT NULL,              -- 软引用 ops_ssh_target.id（不建外键）
+    collected_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ok SMALLINT NOT NULL DEFAULT 1,
+    error TEXT,
+    -- 系统
+    hostname VARCHAR(255),
+    os_name VARCHAR(128),
+    os_version VARCHAR(128),
+    kernel VARCHAR(128),
+    arch VARCHAR(32),
+    uptime_secs BIGINT,
+    load1 REAL,
+    load5 REAL,
+    load15 REAL,
+    -- 内存 / Swap（字节）
+    mem_total_bytes BIGINT,
+    mem_used_bytes BIGINT,
+    mem_available_bytes BIGINT,
+    mem_used_percent REAL,
+    swap_total_bytes BIGINT,
+    swap_used_bytes BIGINT,
+    -- 磁盘聚合（明细存 TEXT，内容为 JSON 数组字符串）
+    disk_total_bytes BIGINT,
+    disk_used_bytes BIGINT,
+    disk_used_percent REAL,
+    disk_mounts TEXT,
+    -- 进程（明细存 TEXT，内容为 JSON 数组字符串）
+    process_count INTEGER,
+    top_processes TEXT,
+    latency_ms INTEGER,
+    -- 网络（原 terminal_module_migration.sql 的幂等 ALTER，这里直接建出）
+    net_rx_bytes BIGINT,
+    net_tx_bytes BIGINT,
+    net_conn_count INTEGER,
+    net_listen_count INTEGER,
+    net_json TEXT
+);
+
+COMMENT ON TABLE {schema}.ops_ssh_monitor_sample IS 'SSH 主机监控历史采样：内存 / 磁盘 / 系统 / 进程 / 网络，趋势只读标量列，明细以 JSON 文本存放';
+
+COMMENT ON COLUMN {schema}.ops_ssh_monitor_sample.target_id IS '软引用 ops_ssh_target.id（不建外键，避免软删阻塞）';
+
+COMMENT ON COLUMN {schema}.ops_ssh_monitor_sample.ok IS '1 = 采集成功；0 = 失败（error 记原因）';
+
+COMMENT ON COLUMN {schema}.ops_ssh_monitor_sample.disk_mounts IS '各挂载点明细的 JSON 数组字符串（[{filesystem,mount,total_bytes,used_bytes,available_bytes,used_percent}]）';
+
+COMMENT ON COLUMN {schema}.ops_ssh_monitor_sample.top_processes IS 'Top 进程明细的 JSON 数组字符串（[{pid,user,cpu_percent,mem_percent,rss_bytes,comm}]）';
+
+CREATE INDEX IF NOT EXISTS idx_ops_ssh_monitor_sample_target
+    ON {schema}.ops_ssh_monitor_sample(target_id, collected_at DESC);
+
+-- 34.4 SFTP 文件操作审计（与 ops_ssh_session 分开：会话是长连接，文件操作是一请求一连接）
+CREATE TABLE IF NOT EXISTS {schema}.ops_ssh_file_op (
+    id          BIGINT PRIMARY KEY,
+    target_id   BIGINT      NOT NULL,           -- 软引用 ops_ssh_target.id（不建外键）
+    user_id     BIGINT      NOT NULL,
+    op          VARCHAR(16) NOT NULL,           -- mkdir / rename / delete / upload / download
+    path        TEXT        NOT NULL,
+    new_path    TEXT,                           -- rename 的目标路径
+    bytes       BIGINT      NOT NULL DEFAULT 0, -- 实际传输字节数
+    state       VARCHAR(16) NOT NULL,           -- running / success / failed / aborted
+    error       TEXT,
+    client_ip   VARCHAR(64),
+    started_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ended_at    TIMESTAMPTZ
+);
+
+COMMENT ON TABLE {schema}.ops_ssh_file_op IS 'SFTP 文件操作审计（谁 / 何时 / 哪台机 / 什么操作 / 哪个路径 / 字节数 / 结果）';
+
+COMMENT ON COLUMN {schema}.ops_ssh_file_op.target_id IS '软引用 ops_ssh_target.id（不建外键，避免软删阻塞）';
+
+COMMENT ON COLUMN {schema}.ops_ssh_file_op.op IS '操作类型：mkdir / rename / delete / upload / download';
+
+COMMENT ON COLUMN {schema}.ops_ssh_file_op.state IS '操作状态：running / success / failed / aborted（客户端中途断开）';
+
+COMMENT ON COLUMN {schema}.ops_ssh_file_op.error IS '失败原因（不含凭证 / 不含文件内容）';
+
+CREATE INDEX IF NOT EXISTS idx_ops_ssh_file_op_target
+    ON {schema}.ops_ssh_file_op(target_id, started_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_ops_ssh_file_op_user
+    ON {schema}.ops_ssh_file_op(user_id, started_at DESC);
+
+-- 34.5 图形远程桌面（VNC / RDP）：目标配置 + 会话审计
+--      平台只做「WebSocket 与 TCP 字节中继」，协议服务端由目标机自带（xrdp / tigervnc-server / Windows RDP）。
+CREATE TABLE IF NOT EXISTS {schema}.ops_desktop_target (
+    id                   BIGINT PRIMARY KEY,
+    target_name          VARCHAR(100) NOT NULL,
+    protocol             VARCHAR(16)  NOT NULL,            -- vnc / rdp
+    host                 VARCHAR(255) NOT NULL,            -- 目标 IP 或主机名（不含 scheme）
+    port                 INTEGER      NOT NULL,            -- vnc 默认 5900 / rdp 默认 3389
+    asset_id             BIGINT,                           -- 软引用 assets.id（不建外键）
+    credential_hint      VARCHAR(128),                     -- 只放「VNC 密码（已配置）」这类提示
+    auth_config_enc      TEXT,                             -- base64(nonce + ciphertext)，只进不出
+    view_only            SMALLINT     NOT NULL DEFAULT 0,  -- 1=前端强制只读（服务端字节透明，不强制）
+    max_sessions         INTEGER      NOT NULL DEFAULT 3,  -- 单目标并发上限
+    connect_timeout_secs INTEGER      NOT NULL DEFAULT 10,
+    description          TEXT,
+    enabled              SMALLINT     NOT NULL DEFAULT 1,
+    last_connected_at    TIMESTAMPTZ,
+    last_error           TEXT,
+    created_by           BIGINT,
+    created_at           TIMESTAMPTZ,
+    updated_by           BIGINT,
+    updated_at           TIMESTAMPTZ,
+    deleted              SMALLINT     NOT NULL DEFAULT 0
+);
+
+COMMENT ON TABLE {schema}.ops_desktop_target IS '图形远程桌面目标（VNC / RDP）；凭证为 AES-256-GCM 密文，密钥来自 LLM_KEY_ENCRYPT_KEY';
+
+COMMENT ON COLUMN {schema}.ops_desktop_target.protocol IS '协议：vnc / rdp（决定默认端口与前端渲染组件）';
+
+COMMENT ON COLUMN {schema}.ops_desktop_target.asset_id IS '软引用 assets.id（不建外键，避免软删阻塞）';
+
+COMMENT ON COLUMN {schema}.ops_desktop_target.auth_config_enc IS '凭证密文（base64(nonce + ciphertext)），只进不出';
+
+COMMENT ON COLUMN {schema}.ops_desktop_target.view_only IS '1=前端强制只读；服务端只做字节中继，无法强制（方案 §10.3）';
+
+COMMENT ON COLUMN {schema}.ops_desktop_target.deleted IS '软删除标记：0=未删除 1=已删除';
+
+CREATE UNIQUE INDEX IF NOT EXISTS uk_ops_desktop_target_name
+    ON {schema}.ops_desktop_target(target_name) WHERE deleted = 0;
+
+CREATE INDEX IF NOT EXISTS idx_ops_desktop_target_asset
+    ON {schema}.ops_desktop_target(asset_id) WHERE deleted = 0;
+
+CREATE TABLE IF NOT EXISTS {schema}.ops_desktop_session (
+    id           BIGINT PRIMARY KEY,
+    target_id    BIGINT      NOT NULL,           -- 软引用 ops_desktop_target.id（不建外键）
+    user_id      BIGINT      NOT NULL,
+    protocol     VARCHAR(16) NOT NULL,           -- vnc / rdp
+    state        VARCHAR(16) NOT NULL,           -- opening / active / closed / failed
+    client_ip    VARCHAR(64),
+    started_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ended_at     TIMESTAMPTZ,
+    bytes_in     BIGINT      NOT NULL DEFAULT 0, -- 客户端 → 目标机
+    bytes_out    BIGINT      NOT NULL DEFAULT 0, -- 目标机 → 客户端
+    close_reason VARCHAR(64),                    -- client_closed / target_closed / idle_timeout / forced / error
+    error        TEXT
+);
+
+COMMENT ON TABLE {schema}.ops_desktop_session IS '图形远程桌面会话审计（谁 / 何时 / 哪台 / 协议 / 字节数 / 关闭原因）；字节泵只存在于持有它的进程内';
+
+COMMENT ON COLUMN {schema}.ops_desktop_session.target_id IS '软引用 ops_desktop_target.id（不建外键，避免软删阻塞）';
+
+COMMENT ON COLUMN {schema}.ops_desktop_session.state IS '会话状态：opening / active / closed / failed';
+
+COMMENT ON COLUMN {schema}.ops_desktop_session.close_reason IS '关闭原因：client_closed / target_closed / idle_timeout / forced / error';
+
+CREATE INDEX IF NOT EXISTS idx_ops_desktop_session_user
+    ON {schema}.ops_desktop_session(user_id, started_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_ops_desktop_session_target
+    ON {schema}.ops_desktop_session(target_id, started_at DESC);
+
+-- 35. 异步任务队列业务进度表（原 task_queue_migration.sql）
+--     apalis.jobs 是全局基础设施表（不放进租户 schema）；task_ticket 按租户隔离，前端只查它。
+CREATE TABLE IF NOT EXISTS {schema}.task_ticket (
+    id VARCHAR(64) PRIMARY KEY,
+    task_type VARCHAR(32) NOT NULL,
+    queue VARCHAR(64) NOT NULL,
+    asset_id BIGINT,
+    tenant_schema VARCHAR(64) NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'pending',
+    stage VARCHAR(32),
+    progress SMALLINT NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    trace_id VARCHAR(64),
+    dedupe_key VARCHAR(160),
+    created_by BIGINT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE {schema}.task_ticket IS '异步任务进度票据：前端轮询 / SSE 进度都读它，与 apalis 任务 id 一一对应';
+
+COMMENT ON COLUMN {schema}.task_ticket.id IS '任务 id（UUID，由生产者生成，同时作为 apalis 任务 id）';
+
+COMMENT ON COLUMN {schema}.task_ticket.task_type IS '任务类型：parse / vectorize';
+
+COMMENT ON COLUMN {schema}.task_ticket.queue IS 'apalis 队列名：parse / parse-video / vectorize';
+
+COMMENT ON COLUMN {schema}.task_ticket.asset_id IS '软引用 knowledge_asset.id（不建外键，避免软删阻塞）';
+
+COMMENT ON COLUMN {schema}.task_ticket.tenant_schema IS '冗余的租户 schema 名，便于跨表排查（与所在 schema 一致）';
+
+COMMENT ON COLUMN {schema}.task_ticket.status IS '状态：pending / running / completed / failed';
+
+COMMENT ON COLUMN {schema}.task_ticket.stage IS '阶段：queued / downloading / parsing / chunking / done（仅展示用）';
+
+COMMENT ON COLUMN {schema}.task_ticket.progress IS '进度百分比 0~100（粗粒度，按阶段推进）';
+
+COMMENT ON COLUMN {schema}.task_ticket.attempts IS '已尝试次数（worker 侧自增，便于判断是否在重试）';
+
+COMMENT ON COLUMN {schema}.task_ticket.error IS '最近一次失败原因（截断到 4KB，不含凭证 / 绝对路径）';
+
+COMMENT ON COLUMN {schema}.task_ticket.dedupe_key IS '幂等键（与 apalis 任务的 idempotency_key 相同）';
+
+CREATE INDEX IF NOT EXISTS idx_task_ticket_status
+    ON {schema}.task_ticket(status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_task_ticket_asset
+    ON {schema}.task_ticket(asset_id);
+
+CREATE INDEX IF NOT EXISTS idx_task_ticket_dedupe
+    ON {schema}.task_ticket(dedupe_key) WHERE dedupe_key IS NOT NULL;

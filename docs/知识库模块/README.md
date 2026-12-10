@@ -48,6 +48,7 @@ graph TB
 | OpenShell 沙箱 Agent 落地（Rust） | [OpenShell沙箱Agent落地设计（Rust版）.md](./OpenShell沙箱Agent落地设计（Rust版）.md) | Agent 进沙箱的 Rust 落地：`agent-core` + `agent-runner` 双 crate、step 协议 v1、内部 OpenAI 兼容 LLM 端点与计量补齐、工具分工（RAG 留平台）、B-Ⅰ/B-Ⅱ 两形态实施顺序；**默认 `in_process`（同进程、不启用沙盒）**，沙盒为配置可选 |
 | RAG多轮问答设计 | [智能问答系统（RAG多轮对话）设计方案.md](./智能问答系统（RAG多轮对话）设计方案.md) | RAG检索、会话管理、溯源引用、前端交互 |
 | 多模态问答设计 | [智能问答多模态（文件与视频上传）设计方案.md](./智能问答多模态（文件与视频上传）设计方案.md) | 聊天页文件/视频上传、视觉 LLM 理解、doc-parser 解析接入 |
+| bpmninja 与 Camunda 8 数据/建模统一 | [bpmninja-camunda8 数据与建模统一方案.md](../bpmninja-camunda8%20数据与建模统一方案.md) | 三层统一边界（建模可统一 / 业务数据可统一 / 运行时不统一）、BPMN 方言映射、`engine_type` 数据泛化、引擎端口抽象 |
 
 ---
 

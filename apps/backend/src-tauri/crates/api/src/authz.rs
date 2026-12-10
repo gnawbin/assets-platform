@@ -130,6 +130,20 @@ pub const SERVICE_FORBIDDEN_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/ops/ssh/sessions/{sessionId}/ws"),
     // 远程 kill 进程：高危写操作，服务身份（API Key）一律禁止
     ("POST", "/api/ops/ssh/targets/{id}/processes/{pid}/kill"),
+    // 运维终端 SFTP：全部 handler 取 `Extension<UserContext>`（审计 user_id）→ 服务身份 403
+    ("GET", "/api/ops/ssh/targets/{id}/files"),
+    ("GET", "/api/ops/ssh/targets/{id}/files/stat"),
+    ("POST", "/api/ops/ssh/targets/{id}/files/dirs"),
+    ("POST", "/api/ops/ssh/targets/{id}/files/rename"),
+    ("POST", "/api/ops/ssh/targets/{id}/files/delete"),
+    ("POST", "/api/ops/ssh/targets/{id}/files/upload"),
+    ("POST", "/api/ops/ssh/targets/{id}/files/download-ticket"),
+    ("GET", "/api/ops/ssh/file-ops"),
+    // 图形远程桌面（VNC / RDP）：WS 中继靠一次性票据，服务身份（API Key）不得直连
+    ("GET", "/api/ops/desktop/sessions/{sessionId}/ws"),
+    // 开会话 / 关会话都取 `Extension<UserContext>`（审计 user_id）→ 服务身份 403
+    ("POST", "/api/ops/desktop/sessions"),
+    ("DELETE", "/api/ops/desktop/sessions/{sessionId}"),
 ];
 
 
@@ -159,6 +173,8 @@ pub const PUBLIC_ROUTES_DECL: &[(&str, &str)] = &[
     // 浏览器会话查询 / 登出（只读 Cookie）
     ("GET", "/api/auth/session"),
     ("POST", "/api/auth/session/logout"),
+    // SFTP 下载流：浏览器原生下载带不了 Bearer，改由一次性票据鉴权（同 WS query ticket）
+    ("GET", "/api/ops/ssh/targets/{id}/files/download"),
 ];
 
 /// 代码侧兜底映射：`(HTTP 方法, 路由模板, 权限点)`
@@ -428,6 +444,37 @@ pub const ROUTE_PERMS: &[(&str, &str, &str)] = &[
         "GET",
         "/api/ops/ssh/sessions/{sessionId}/ws",
         "ssh:session:attach",
+    ),
+    // ===== 运维终端 SFTP（文件传输）=====
+    // 权限点仍是 `ssh` 模块：ssh:sftp:{list,write,delete,upload,download}
+    ("GET", "/api/ops/ssh/targets/{id}/files", "ssh:sftp:list"),
+    ("GET", "/api/ops/ssh/targets/{id}/files/stat", "ssh:sftp:list"),
+    ("POST", "/api/ops/ssh/targets/{id}/files/dirs", "ssh:sftp:write"),
+    ("POST", "/api/ops/ssh/targets/{id}/files/rename", "ssh:sftp:write"),
+    ("POST", "/api/ops/ssh/targets/{id}/files/delete", "ssh:sftp:delete"),
+    ("POST", "/api/ops/ssh/targets/{id}/files/upload", "ssh:sftp:upload"),
+    (
+        "POST",
+        "/api/ops/ssh/targets/{id}/files/download-ticket",
+        "ssh:sftp:download",
+    ),
+    ("GET", "/api/ops/ssh/file-ops", "ssh:sftp:list"),
+    // ===== 图形远程桌面（VNC / RDP）=====
+    // 权限点遵守「模块:资源[:动作]」：desktop:target:* / desktop:session:*
+    ("GET", "/api/ops/desktop/targets", "desktop:target:list"),
+    ("GET", "/api/ops/desktop/targets/{id}", "desktop:target:list"),
+    ("POST", "/api/ops/desktop/targets", "desktop:target:create"),
+    ("POST", "/api/ops/desktop/targets/test", "desktop:target:test"),
+    ("PUT", "/api/ops/desktop/targets/{id}", "desktop:target:update"),
+    ("DELETE", "/api/ops/desktop/targets/{id}", "desktop:target:delete"),
+    ("POST", "/api/ops/desktop/targets/{id}/probe", "desktop:target:test"),
+    ("GET", "/api/ops/desktop/sessions", "desktop:session:list"),
+    ("POST", "/api/ops/desktop/sessions", "desktop:session:open"),
+    ("DELETE", "/api/ops/desktop/sessions/{sessionId}", "desktop:session:close"),
+    (
+        "GET",
+        "/api/ops/desktop/sessions/{sessionId}/ws",
+        "desktop:session:attach",
     ),
     // ===== 大文件上传 =====
     ("POST", "/api/upload/init", "upload:file:add"),

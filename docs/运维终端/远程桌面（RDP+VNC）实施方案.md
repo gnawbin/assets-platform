@@ -1,0 +1,711 @@
+# 远程桌面（RDP + VNC）实施方案
+
+> **关联文档**：`SSH终端实施方案.md`（下称“SSH 方案”，本方案沿用其「一次性票据 + WS 泵 + 三层分层 + 权限 / 菜单 / httpAdapter 四处对齐」口径）、`SFTP文件传输实施方案.md`（同构的「一条通道 + 一组权限点 + 一个页面」范式）、`../运维采集模块/容器日志、性能与终端实施方案.md`（WS 通道与中文降级提示口径）、`../桌面与Web全HTTP改造清单.md`
+> **落地形态**：在现有 `assets-platform` 上增量扩展；**不研发 RDP / VNC 协议服务端**——目标机自带 `xrdp` / `tigervnc-server` / Windows RDP，平台只做「WebSocket ↔ TCP 字节中继 + 一次性票据 + 权限 + 审计」。**不改** `ops_connection` / `ops_ssh_target` / `assets` / `asset_category` 任何列
+> **状态**：后端 + 前端骨架已落盘（`cargo check` / `tsc --noEmit` 均 EXIT=0，见 §11）；**P0 spike 的浏览器段与 RDP 渲染器仍未完成**，遗留项见 §11.2 · **更新日期**：2026-12-08
+
+---
+
+## 0. 文档定位与本期边界
+
+### 0.1 本期做什么
+
+1. **浏览器内远程桌面**：`/ops/desktop` 页面上直接打开目标机的图形桌面。
+   - VNC 资产：前端用 **noVNC**（RFB over WebSocket），成熟、直接、支持剪贴板。
+   - RDP 资产：前端用 **IronRDP Web Component**（WASM，`@devolutions/iron-remote-desktop` + `@devolutions/iron-remote-desktop-rdp`），浏览器内解码。
+   - 两条路径**协议解析都在浏览器**，服务端只做字节透传 ⇒ 不研发协议服务端、不转码、不落帧。
+2. **目标配置中心**：新增 `ops_desktop_target`（协议 / 主机 / 端口 / 只读开关 / 并发上限 / 可选资产绑定）；平台代传的 VNC 密码只以 AES-256-GCM 密文落库。
+3. **会话审计**：新增 `ops_desktop_session`，记录谁、何时、连了哪台、协议、字节数、关闭原因、失败原因。
+4. **中继通道**：复用 SSH 方案的「Bearer 换一次性票据 → 带票据升级 WS → 双向泵」范式；WS 与 TCP 之间**零解析、零缓冲放大**，二进制帧 = 目标机原始字节。
+5. **安全闸门**：目标 host 白名单 / 私网段校验（防 SSRF）、单用户并发上限、空闲超时、只读模式、开关默认关闭（`OPS_DESKTOP_ENABLED=false`）。
+6. **权限与菜单**：`desktop:*` 权限点、菜单 66（`/ops/desktop`）与 6 个按钮行（193–198）；`authz::ROUTE_PERMS` / `SERVICE_FORBIDDEN_ROUTES` / `sys_menu` / `httpAdapter` 逐字对齐。
+
+### 0.2 本期不做什么
+
+| 不做 | 归属 |
+|---|---|
+| **自研 RDP / VNC 协议服务端**（`ironrdp-server` / `rustvncserver` + 截屏 + 输入注入） | 明确不做（见 §2 D1 方案 C，逐条对比后否决） |
+| 服务端解码 + 帧转码（Guacamole 式：`ironrdp-client` / `vnc-rs` 解码后编 WebP / JPEG 再推 canvas） | 不选（见 §2 D1 方案 B），仅作为「前端完全不能跑 wasm」时的备选，另行立文 |
+| 目标机侧的 `xrdp` / `tigervnc` 安装与加固 | 独立成文：[`远程桌面目标机（xrdp+TigerVNC）安装与安全配置清单.md`](./远程桌面目标机（xrdp+TigerVNC）安装与安全配置清单.md) |
+| 音频重定向、多显示器、USB / 打印机 / 磁盘重定向 | P3（RDP 侧 IronRDP 已有 `rdpsnd` / `rdpdr` 扩展，但不在本期验收口） |
+| 二进制剪贴板、双向文件拖拽 | P3（VNC 侧 noVNC 仅支持文本剪贴板；RDP 侧 `RdpFileTransferProvider` 留 P3） |
+| 会话共享 / 协同 / 多人旁观 / 录制回放 | 不做规划（只读模式仅供「单人旁观」，不含多路信令） |
+| 桌面端（Tauri）原生 RDP 客户端集成 | 不做（前端为纯 HTTP 单通道，见 §1.3；桌面端可直接拉起系统 `mstsc` / `xfreerdp`，不在本方案内） |
+| 网关多实例下的会话迁移 | 不做（与 SSH 方案一致，明确为单实例 / sticky 约束） |
+
+### 0.3 验收口径（DoD）
+
+- 后端：**10 条 REST + 1 条 WebSocket** 路由全部落地；路由模板与 `authz::ROUTE_PERMS`、`SERVICE_FORBIDDEN_ROUTES`、`sys_menu.http_path`、`httpAdapter` 四处逐字一致。
+- 中继：WS 与 TCP 之间**零协议解析**（字节进来就出去），单连接内存占用不随帧率增长；空闲超时与并发上限生效。
+- 安全：`OPS_DESKTOP_ENABLED=false` 时全部接口返回 503 且提示中文；非白名单 / 非私网目标在**建会话前**拒绝（不是连上再断）；票据一次性、TTL 60s、绑定 `user_id + session_id + target_id + protocol`。
+- 数据：`ops_desktop_target` / `ops_desktop_session` 随 `terminal_module_migration.sql` 自动建表（新租户 `init_tenant_tables` / 存量租户 `migrate_all_tenant_terminal_tables`），**零新增迁移函数**。
+- 前端：`/ops/desktop` 可用；VNC 与 RDP 各能连上并在页面内操作；四类降级（无权限 / 开关关 / 目标不可达 / wasm 加载失败）均有中文提示；`pnpm --filter web exec tsc --noEmit` 0 错误。
+- 验证：`cargo test -p remote-desktop`、`cargo test -p service desktop`、`cargo test -p api desktop`、`cargo test -p api authz`、`cargo test -p apidoc` 全绿。
+
+---
+
+## 1. 现状核查结论（实施前必须知道的硬事实）
+
+### 1.1 已有能力：通道与票据范式齐全，但**没有任何图形远程桌面能力**
+
+| 能力 | 现状 | 证据 |
+|---|---|---|
+| WS + 一次性票据 + 双向泵 | **已具备（可直接照抄）** | `crates/api/src/ssh_routes.rs`（`pump()` 双向泵、`parse_control()`）、`crates/api/src/ssh_ticket.rs`（`uuid v4`、单次消费、TTL 60s、绑 `session_id`）、`crates/api/src/lib.rs`（`ssh_open_router` 叠 auth/authz、`ssh_ws_router` 不叠） |
+| 另一个同构 WS 通道 | **已具备** | `crates/ops-exec`（bollard / kube `ws`）+ `container_routes` 的会话终端 |
+| axum 的 `ws` feature | **已开启** | 根 `Cargo.toml` L94：`axum = { version = "0.8.9", features = ["macros", "ws"] }` |
+| `tokio` 的 `net` feature | **已开启** | 根 `Cargo.toml` L135-144：`features = ["rt-multi-thread", "rt", "macros", "time", "fs", "net", "signal", "sync"]` ⇒ 中继只需 `tokio::net::TcpStream`，**零新增 Rust 依赖** |
+| 凭据加密唯一入口 | **已具备** | `utils::crypto::encrypt_api_key` / `decrypt_api_key`（AES-256-GCM，密钥 `LLM_KEY_ENCRYPT_KEY` 前 32 字节） |
+| 权限点 / 菜单 / 命令映射四处对齐机制 | **已具备** | `api/src/authz.rs`（`ROUTE_PERMS` / `SERVICE_FORBIDDEN_ROUTES` / `PUBLIC_ROUTES_DECL`、`audit_route_coverage()`）、`database/src/sql/public_initial_data.sql`（§11.1 菜单 62、§11.4 菜单 65）、`apps/web/src/utils/adapters/httpAdapter.ts` L117-128 |
+| 大整数序列化约定 | **已具备** | `database/src/models.rs`：`i64_to_string` / `opt_i64_to_string`（前端 Snowflake ID 精度） |
+| 图形远程桌面（RDP / VNC） | **完全没有** | 全仓无 `ironrdp*` / `vnc*` / `noVNC` / `vinagre` 依赖；`apps/web/package.json` 仅 `@xterm/xterm` |
+### 1.2 依赖可行性（本次实机核查，非推测）
+
+| 依赖 | 结论 | 依据 |
+|---|---|---|
+| `@novnc/novnc`（前端，VNC 渲染） | **需新增** | RFB over WebSocket 的事实标准前端；支持 Tight / ZRLE / Hextile、`viewOnly`、`scaleViewport`、`clipboardPasteFrom`；只接受 `ws(s)://` 地址（无自定义头 ⇒ 票据必须走 query，与 SSH 一致） |
+| `@devolutions/iron-remote-desktop`（前端，协议无关 Web Component） | **需新增** | canvas 渲染、键鼠输入、光标样式、剪贴板、`resize` / `setScale` / `shutdown` / `ctrlAltDel` / `setEnableClipboard`；后端以 `RemoteDesktopModule` 形式插入 |
+| `@devolutions/iron-remote-desktop-rdp@0.8.0`（前端，RDP 后端 WASM） | **需新增** | 公共 npm registry 可装（发布者 GitHub Actions + SLSA provenance）；`license: MIT OR Apache-2.0`；`credentialsCallback()` 传 `{ username, password, domain }`；含 `RdpFileTransferProvider`、打印机、磁盘重定向等扩展 |
+| `ironrdp` 客户端族（服务端一侧）（`ironrdp` 0.17.0 / `ironrdp-connector` 0.12.0，含 `credssp` 模块并 re-export `sspi`） | **本期不引入** | 只有选 §2 D1 方案 B（服务端转码）时才需要；纯中继方案不需要任何 RDP crate |
+| 服务端 TLS provider | **必须 ring** | 根 `Cargo.toml` L164-170 硬约束：全仓 `rustls` 统一 `ring`（双 provider 会在首次构造 Client 时 panic）。若将来引入 `ironrdp-tls`，只能开其 `rustls` feature，**不得**引入 `native-tls` / `aws-lc-rs` |
+| Rust 工具链 | 满足 | `rustc 1.99.1` / `cargo 1.99.1`（edition 2024）；`ironrdp-server` 的 MSRV 1.89 也满足（若将来改走方案 C） |
+| Next.js 托管 wasm | 可满足 | Next 16（`apps/web/package.json`）；wasm 放 `public/` 直出即可，需保证 `Content-Type: application/wasm`（`next.config` 的 `headers()` 或静态托管天然满足） |
+
+> 结论：**本方案的后端零新增 Rust 依赖**（axum `ws` + tokio `net` 已就绪），新增面全部在前端 3 个 npm 包与目标机侧软件；这也正是「不研发协议服务端」的直接收益。
+
+### 1.3 四条硬约束（决定了本方案的形态）
+
+1. **前端是纯 HTTP 单通道**（`apps/web/src/utils/adapters/index.ts` 恒为 `'http'`，Tauri IPC 已下线）⇒ 远程桌面必须走 HTTP 服务体系，**不新增 Tauri 命令**，`invoke_handler` 不动。
+2. **浏览器 WebSocket 不能带 `Authorization` 头** ⇒ 必须「先 Bearer 换票据，再带票据升级 WS」；票据一次性、短 TTL、绑定会话，且**只进 query**，不进 `localStorage`、不进 URL 历史（与 SSH 方案 §2 D2 完全一致）。
+3. **凭证加密密钥全仓唯一**（`LLM_KEY_ENCRYPT_KEY` 前 32 字节，AES-256-GCM）⇒ VNC 密码复用 `utils::crypto::encrypt_api_key`，不引入第二套密钥体系；该变量缺失时**建目标直接报错**，不允许明文兜底。
+4. **不要发明第二套通道语义** ⇒ WS 与 TCP 之间只做字节搬运，不做分包、不加帧头、不做控制帧（除 `Close` / `Ping` / `Pong`）。任何「协议化包装」都会让 noVNC / IronRDP WASM 无法直接使用。
+
+---
+
+## 2. 关键设计决策（含权衡）
+
+### D1 形态：**纯中继（A）**，否决服务端转码（B）与自研服务端（C）
+
+| 方案 | 协议解析位置 | 服务端职责 | 研发协议服务端 | 后端 CPU / 带宽 | 画质 / 延迟 | 结论 |
+|---|---|---|---|---|---|---|
+| **A 纯中继（采用）** | **浏览器**（noVNC / IronRDP-WASM） | `WS ↔ TCP` 字节泵 + 票据 + 审计 | 否 | 几乎为零（只搬运） | 最好（原生编码流直传） | ✓ 采用 |
+| B 服务端转码 | 服务端（`ironrdp-client` / `vnc-rs`） | 解码 → 脏矩形 → `image` 编 WebP / JPEG → 推 canvas | 否（用客户端库） | 高（每帧编码） | 差（有损 + 帧率受限） | ✗ 仅当「前端完全不能跑 wasm」时备选 |
+| C 自研服务端 | 服务端（`ironrdp-server` / `rustvncserver`） | 截屏（`xcap`）+ 输入注入（`enigo`）+ 会话管理 | **是** | 高 | 中 | ✗ 不在本期（见下） |
+
+否决 B 的理由：把解码从浏览器搬回服务端，换来的是**更差的画质、更高的 CPU / 带宽**，还要自研脏矩形合并、码率自适应、剪贴板通道；而在 Next 16 + React 19 里跑 wasm 没有障碍（唯一要处理的是 `ssr: false` 与 `Content-Type`）。
+
+否决 C 的理由（本轮实测的生态现状）：RDP 侧 `ironrdp-server 0.13.0` 自述为 *Extendable skeleton*，只有 TLS 安全层 + FastPath 输入 + bitmap（RDP 6.0 压缩），**没有服务端 NLA / 会话管理 / 多用户**；VNC 侧 `rustvncserver 2.2.1` 虽覆盖 RFB 3.8 + 11 种编码，但**无 TLS / 无 WebSocket / 无多用户会话管理**，且为个人项目。用它们替代 `xrdp` / `tigervnc` 需要自己补会话、桌面环境启动、Wayland portal 授权——工作量最大、风险最高，与「网页能访问即可」的目标不匹配。
+
+### D2 浏览器端组件：VNC 用 noVNC，RDP 用 IronRDP WASM
+
+| 维度 | VNC（采用） | RDP（采用） |
+|---|---|---|
+| 前端组件 | `@novnc/novnc`（`new RFB(canvas, wsUrl, opts)`） | `@devolutions/iron-remote-desktop` + `@devolutions/iron-remote-desktop-rdp@0.8.0` |
+| 传输 | WS 二进制帧 = RFB 字节流，服务端**原样透传** | WS = RDP 字节流（WASM 内自建 TLS / CredSSP），服务端**原样透传**（帧形态由 §9.3 P0 spike 定版） |
+| 鉴权 | VNC 认证（VNC password）由前端透传协商 | NLA / CredSSP 由 `credentialsCallback()` 提供 `{ username, password, domain }` |
+| 剪贴板 | 文本（`clipboardPasteFrom`） | 文本 + 二进制（`setEnableClipboard`），P1 只开文本 |
+| 只读模式 | `viewOnly: true` | 不注入输入事件（前端拦截） |
+| 已知坑 | 无 | Web Component 依赖 `document` ⇒ 必须 `dynamic(..., { ssr: false })`；wasm 包 unpacked ≈ 5.9 MB ⇒ 路由级懒加载 + 强缓存 |
+### D3 传输：WebSocket + 一次性票据（照抄 SSH 方案，票据多绑两个字段）
+
+| 项 | SSH 方案 | 本方案 | 理由 |
+|---|---|---|---|
+| 票据绑定字段 | `user_id + session_id` | **`user_id + session_id + target_id + protocol`** | 会话 id 是 Snowflake，理论上可猜；多绑目标与协议，票据被挪用到别的主机直接失效 |
+| TTL 环境变量 | `SSH_TICKET_TTL_SECS`（默认 60） | `DESKTOP_TICKET_TTL_SECS`（默认 60） | 两套通道互不影响 |
+| WS 子协议 | 无（原始字节 + JSON 控制帧） | VNC：**`binary`**；RDP：按 IronRDP Web 传输要求（§9.3 P0 spike 定版） | noVNC 需要 `binary` 子协议才会用 `ArrayBuffer` 收帧 |
+| 帧方向与类型 | 双向，二进制 + 文本控制帧 | 双向，**仅二进制**；收到文本帧按协议违规直接关闭并记 `protocol_violation` | 避免有人给字节流加 JSON 包装（会同时打断 noVNC 与 WASM） |
+| 会话关闭 | `DELETE` + WS 断开双触发幂等 | 同（`ssh_routes.rs` L571 注释里的做法直接照搬） | 前端强制关、页面崩、网络断，三条路径都要能收敛 |
+
+票据规则：`POST /api/ops/desktop/sessions`（Bearer，叠 auth + authz）→ `{ sessionId, ticket, ttl, protocol, viewOnly }`；`GET /api/ops/desktop/sessions/{sessionId}/ws?ticket=...` 校验通过即从 `DashMap` 移除（单次消费）；**不把 JWT 放进 URL**。
+
+### D4 数据模型：新建 `ops_desktop_target` / `ops_desktop_session`，**不复用** `ops_connection` / `ops_ssh_target`
+
+| 方案 | 改动面 | 风险 | 结论 |
+|---|---|---|---|
+| 复用 `ops_connection`（provider=desktop） | 要改 `ops::Provider`、`provider_options()`、`allowed_auth_types()`、`AuthKind`、采集下拉与表单联动 | 采集链路回归；「采集来源」下拉凭空多两项；`Provider::is_data_store()` 分支与既有单测连带改 | ✗ |
+| 给 `ops_ssh_target` 加 `protocol` 列 | 一张表两种协议 | SSH 与图形桌面认证方式、能力、审计字段完全不同；SFTP / 监控 / 进程 kill 全都要判协议分支 | ✗ |
+| 新建两表 | 新增 DDL + 3 层代码，SSH 与采集链路零改动 | 多一套 CRUD 与页面 | ✓ 采用 |
+
+### D5 安全闸门（本方案唯一需要自研的「业务逻辑」）
+
+| 闸门 | 默认值 | 实现位置 | 说明 |
+|---|---|---|---|
+| 总开关 | `OPS_DESKTOP_ENABLED=false` | service | 与 `OPS_CONTAINER_EXEC_ENABLED` 同款习惯；关闭时全部接口 503 |
+| 私网 / 白名单校验（防 SSRF） | 仅私网段；可用 `DESKTOP_ALLOWED_CIDRS` 覆盖 | crate `remote-desktop` | **解析后的 IP** 参与校验，并且**用解析结果直连**（消除 DNS rebinding 的二次解析窗口）；不允许 0.0.0.0 / 组播 / 回环 |
+| 端口白名单 | 5900 / 5901 / 3389（可配） | crate | 避免把中继当成任意 TCP 打洞器 |
+| 单用户并发 | `DESKTOP_MAX_SESSIONS_PER_USER=2` | service | 开会话时计数，超限 429 |
+| 单目标并发 | `ops_desktop_target.max_sessions`（默认 3） | service | 防止一台机被开满 |
+| 空闲超时 | `DESKTOP_IDLE_TIMEOUT_SECS=900` | api 中继 | **不能用「无字节」判空闲**（VNC / RDP 静屏时确实没有字节），必须用 WS Ping/Pong 或前端心跳；实现取「N 秒内没有任何 WS 帧（含 Pong）」 |
+| 会话最长时长 | P2（`DESKTOP_MAX_DURATION_SECS`） | api 中继 | 本期不强制 |
+| 只读模式 | `view_only` 列 | **仅前端承诺** | ⚠️ 字节透明 ⇒ 服务端无法区分输入方向与图像方向，**只读不是服务端强制**。此限制必须写进页面提示与 §10.3，不能对外宣称「服务端只读」 |
+
+### D6 后端 crate：`crates/remote-desktop`，**零第三方依赖、默认编译**
+
+| 方案 | 优点 | 缺点 | 结论 |
+|---|---|---|---|
+| 新建 crate，不设 feature gate | 没有重依赖，可默认编进主构建；`cargo test -p remote-desktop` 独立可测 | 需要 env 开关兜住「默认不可用」 | ✓ 采用 |
+| 照 `remote-shell` 用 feature gate（`desktop = []`） | 与 SSH 一致的显式开关 | 本 crate 无重依赖，gate 只增加调用方配置成本 | ✗ |
+
+职责边界（**刻意切分**）：
+
+- `crates/remote-desktop`：目标地址校验（`HostAllowlist`）、端口白名单、`connect()`、`RelayLimits` / `RelayStats` 类型、错误类型。**不依赖 axum**，只依赖 `tokio` / `thiserror` / `tracing`。
+- `crates/api/src/desktop_relay.rs`：`WebSocket ↔ TcpStream` 双向泵（依赖 axum 的 `ws`），与 `ssh_routes::pump` 同构。
+- `crates/service/src/desktop_service.rs`：CRUD、开关、配额、会话 hub（`DashMap`）、审计写库。
+
+---
+
+## 3. 数据模型
+
+追加进现有 `apps/backend/src-tauri/crates/database/src/sql/terminal_module_migration.sql`（**不新建迁移文件、不新增迁移函数**），风格与既有段落一致：`{schema}` 占位、`IF NOT EXISTS`、`COMMENT ON TABLE`、软删 `deleted SMALLINT`、主键由应用层 Snowflake 生成（`utils::snowflake::next_id`，不用 `BIGSERIAL`）。
+
+```sql
+-- ==============================
+-- ops_desktop_target：图形远程桌面目标（VNC / RDP）
+-- ==============================
+CREATE TABLE IF NOT EXISTS {schema}.ops_desktop_target (
+    id BIGINT PRIMARY KEY,
+    target_name VARCHAR(100) NOT NULL,
+    protocol VARCHAR(16) NOT NULL,                 -- vnc / rdp
+    host VARCHAR(255) NOT NULL,
+    port INTEGER NOT NULL,                         -- vnc 默认 5900 / rdp 默认 3389
+    asset_id BIGINT,                               -- 软引用资产台账，未绑定为 NULL
+    credential_hint VARCHAR(128),                  -- 只放「VNC 密码（已配置）」这类提示
+    auth_config_enc TEXT,                          -- base64(nonce + ciphertext)，只进不出
+    view_only SMALLINT NOT NULL DEFAULT 0,         -- 前端强制只读（服务端不强制，见方案 §2 D5）
+    max_sessions INTEGER NOT NULL DEFAULT 3,
+    connect_timeout_secs INTEGER NOT NULL DEFAULT 10,
+    description TEXT,
+    enabled SMALLINT NOT NULL DEFAULT 1,
+    last_connected_at TIMESTAMPTZ,
+    last_error TEXT,
+    created_by BIGINT, created_at TIMESTAMPTZ, updated_by BIGINT, updated_at TIMESTAMPTZ,
+    deleted SMALLINT NOT NULL DEFAULT 0
+);
+COMMENT ON TABLE {schema}.ops_desktop_target IS '图形远程桌面目标（VNC / RDP）；凭证为 AES-256-GCM 密文，密钥来自 LLM_KEY_ENCRYPT_KEY';
+CREATE UNIQUE INDEX IF NOT EXISTS uk_ops_desktop_target_name
+    ON {schema}.ops_desktop_target (target_name) WHERE deleted = 0;
+CREATE INDEX IF NOT EXISTS idx_ops_desktop_target_asset
+    ON {schema}.ops_desktop_target (asset_id) WHERE deleted = 0;
+
+-- ==============================
+-- ops_desktop_session：图形远程桌面会话审计
+-- ==============================
+CREATE TABLE IF NOT EXISTS {schema}.ops_desktop_session (
+    id BIGINT PRIMARY KEY,
+    target_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    protocol VARCHAR(16) NOT NULL,
+    state VARCHAR(16) NOT NULL,                    -- opening / active / closed / failed
+    client_ip VARCHAR(64),
+    started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ended_at TIMESTAMPTZ,
+    bytes_in BIGINT NOT NULL DEFAULT 0,            -- 客户端 → 目标机
+    bytes_out BIGINT NOT NULL DEFAULT 0,           -- 目标机 → 客户端
+    close_reason VARCHAR(64),                      -- client_closed / target_closed / idle_timeout / forced / error
+    error TEXT
+);
+COMMENT ON TABLE {schema}.ops_desktop_session IS '图形远程桌面会话审计（谁 / 何时 / 哪台 / 协议 / 字节数 / 关闭原因）；字节泵只存在于持有它的进程内';
+CREATE INDEX IF NOT EXISTS idx_ops_desktop_session_user
+    ON {schema}.ops_desktop_session (user_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ops_desktop_session_target
+    ON {schema}.ops_desktop_session (target_id, started_at DESC);
+```
+
+> **不加物理外键**（与 `asset_ops_link.asset_id`、`ops_ssh_target.asset_id` 一致）：`asset_id` / `target_id` 的合法性由 service 层显式校验，避免租户 schema 重建与软删带来的外键阻塞。
+
+`models.rs` 同步新增 `OpsDesktopTarget` / `OpsDesktopSession`：`auth_config_enc` 加 `#[serde(skip)]`；所有 `BIGINT` 字段按仓库约定 `#[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]`，`Option<i64>` 用 `opt_i64_to_string`。---
+
+## 4. 后端实现
+
+### 4.1 分层与文件清单
+
+| 层 | 文件 | 变更 |
+|---|---|---|
+| 根依赖 | `apps/backend/src-tauri/Cargo.toml` | **零新增第三方依赖**；仅在 `[workspace.dependencies]` 加内部 crate `remote-desktop = { path = "crates/remote-desktop" }` |
+| 传输 crate | `crates/remote-desktop/{Cargo.toml, src/lib.rs}` | 新建（只依赖 `tokio` / `thiserror` / `tracing` / `serde`，**不依赖 axum**） |
+| 数据 | `crates/database/src/sql/terminal_module_migration.sql` | 追加 §3 两表（幂等） |
+| 数据 | `crates/database/src/models.rs` | `OpsDesktopTarget` / `OpsDesktopSession` |
+| 服务 | `crates/service/src/desktop_service.rs` | 新建（CRUD + 开关 + 配额 + 会话 hub + 审计） |
+| 服务 | `crates/service/src/lib.rs`、`crates/service/Cargo.toml` | `pub mod desktop_service;`、`remote-desktop.workspace = true` |
+| API | `crates/api/src/desktop_ticket.rs` | 新建（照 `ssh_ticket.rs`，票据多绑 `target_id` / `protocol`） |
+| API | `crates/api/src/desktop_relay.rs` | 新建（`WebSocket` 与 `TcpStream` 双向泵） |
+| API | `crates/api/src/desktop_routes.rs` | 新建（9 REST + 1 WS） |
+| API | `crates/api/src/lib.rs` | 3 个 `pub mod`；`desktop_open_router` / `desktop_ws_router` 装配与 `merge` |
+| API | `crates/api/src/authz.rs` | `ROUTE_PERMS` 10 条 + `SERVICE_FORBIDDEN_ROUTES` 1 条（WS） |
+| API | `crates/api/Cargo.toml` | `uuid.workspace = true`（票据）、`remote-desktop.workspace = true` |
+| 文档 | `crates/apidoc/src/openapi.rs` | 登记 10 条 REST + DTO schema（WS 不登记） |
+| 种子 | `database/src/sql/public_initial_data.sql` | §11.5：菜单 66 + 按钮 193–198 |
+| 前端 | 见 §6 | `desktopService.ts`、`httpAdapter`、`/ops/desktop` 页面、`Sidebar` 图标 |
+
+### 4.2 `crates/remote-desktop` 对外契约
+
+```rust
+pub enum DesktopProtocol { Vnc, Rdp }
+
+impl DesktopProtocol {
+    pub fn default_port(self) -> u16;              // Vnc 得到 5900，Rdp 得到 3389
+    pub fn as_str(self) -> &'static str;            // "vnc" / "rdp"
+    pub fn parse(raw: &str) -> Result<Self, DesktopError>;
+}
+
+/// 目标网段 + 端口白名单（`DESKTOP_ALLOWED_CIDRS` / `DESKTOP_ALLOWED_PORTS`）
+pub struct HostAllowlist;
+
+impl HostAllowlist {
+    pub fn from_env() -> Result<Self, DesktopError>;
+    /// 解析 → 校验（私网 / 白名单 / 拒绝 unspecified、multicast、loopback）→ 返回**直连用的** SocketAddr
+    pub async fn resolve(&self, host: &str, port: u16) -> Result<SocketAddr, DesktopError>;
+}
+
+pub struct DesktopTargetSpec {
+    pub host: String, pub port: u16, pub protocol: DesktopProtocol, pub timeout_secs: u64,
+}
+
+pub struct RelayLimits { pub idle_timeout_secs: u64, pub max_bytes: u64 }  // max_bytes = 0 表示不限
+pub struct RelayStats  { pub bytes_in: u64, pub bytes_out: u64, pub close_reason: &'static str }
+
+pub struct ProbeReport { pub protocol: DesktopProtocol, pub banner: Option<String>, pub rtt_ms: u128 }
+
+/// 校验 + 解析 + 连接；用 resolve() 给出的 IP 直连（不做二次解析，消除 DNS rebinding 窗口）
+pub async fn connect(spec: &DesktopTargetSpec, allow: &HostAllowlist) -> Result<TcpStream, DesktopError>;
+
+/// 协议探活：VNC 读 RFB 版本串；RDP 发 TPKT + X.224 Connection Request 并读响应
+pub async fn probe(spec: &DesktopTargetSpec, allow: &HostAllowlist) -> Result<ProbeReport, DesktopError>;
+```
+
+实现要点：
+
+- **CIDR 匹配手写**（`struct Cidr { base: IpAddr, prefix: u8 }` + `contains()`），不引入 `ipnet`，保持零第三方依赖。
+- `resolve()` 把「校验」与「连接」绑死：返回的 `SocketAddr` 就是 `TcpStream::connect` 的入参；否则白名单可以被 DNS 二次解析绕过。
+- RDP 探活报文固定 19 字节：`03 00 00 13 0e e0 00 00 00 00 00 01 00 08 00 03 00 00 00`，读首个 TPKT 头即可判定「是不是 RDP 端口」。
+- VNC 探活：读 12 字节，期望前缀 `RFB `（RFB 3.8 为 `RFB 003.008`）。
+- 单测（无网络，`cargo test -p remote-desktop`）：CIDR 边界（10.0.0.0/8 命中、11.0.0.0 不命中、`::1` 拒绝）、端口白名单、`DesktopProtocol::parse` 大小写、`resolve()` 对 loopback / multicast / unspecified 的拒绝、探活报文常量长度。
+
+> 依赖方向与本仓既有惯例一致：`remote-desktop` 不知道 `service` / `api`；`api` 只通过 `service` 间接使用它（与 `remote-shell` 之于 `ssh_service` 相同）。
+
+### 4.3 `service::desktop_service`（会话 hub + 审计）
+
+```rust
+struct SessionEntry {
+    user_id: i64, target_id: i64, protocol: DesktopProtocol,
+    schema: String,                                // 开会话时 database::current_schema_name() 的快照
+    cancel: Arc<Notify>,                           // DELETE / 配额回收时通知泵退出
+    bytes_in: Arc<AtomicU64>, bytes_out: Arc<AtomicU64>,
+}
+static HUB: OnceLock<DashMap<i64, SessionEntry>> = OnceLock::new();
+```
+
+对外函数：
+
+| 函数 | 职责 |
+|---|---|
+| `list_targets()` / `get_target(id)` | 列表 / 详情（`credential_hint` 只回提示串） |
+| `create_target(req)` / `update_target(id, req)` / `delete_target(id)` | CRUD；密码走 `utils::crypto::encrypt_api_key`；软删 |
+| `probe_target(id)` / `probe_draft(req)` | 建会话前验连通性（调 `remote_desktop::probe`） |
+| `open_session(ctx, target_id)` | 开关 → 目标 enabled → 配额（用户 / 目标）→ `allowlist.resolve`（**提前失败**）→ 插 `ops_desktop_session(state=opening)` → 签票据 |
+| `attach(session_id, ticket, user_id, protocol, target_id)` | 消费票据 → 逐字校验绑定字段 → `state=active` → 更新 `last_connected_at` |
+| `close_session(session_id, user_id)` | `cancel.notify_waiters()`；幂等（已关闭直接 Ok） |
+| `finish(session_id, stats, reason)` | 写审计（`bytes_in` / `bytes_out` / `close_reason` / `error`）并从 HUB 摘除 |
+
+**关键点**：WS 路由没有 auth 中间件，线程本地租户上下文不可靠 ⇒ `finish()` 必须用 `database::with_schema(entry.schema, ...)` 还原上下文再写库（照 SSH 方案 §2 D5）。
+
+### 4.4 API 层装配（照 `ssh_open_router` / `ssh_ws_router` 范式）
+
+```rust
+let desktop_state = Arc::new(desktop_routes::DesktopRouterState { tickets: desktop_ticket::store() });
+
+// 只有 REST 这一支叠 auth / authz；WS 靠一次性票据
+let desktop_open_router = Router::new()
+    .route("/api/ops/desktop/sessions", post(desktop_routes::open_session))
+    .with_state(desktop_state.clone())
+    .layer(middleware::from_fn(authz::authz_middleware))
+    .layer(middleware::from_fn(auth_middleware));
+
+let desktop_ws_router = Router::new()
+    .route("/api/ops/desktop/sessions/{sessionId}/ws", get(desktop_routes::session_ws))
+    .with_state(desktop_state);
+```
+
+`desktop_relay::pump` 签名与要点：
+
+```rust
+pub async fn pump(
+    socket: WebSocket,
+    stream: TcpStream,
+    limits: RelayLimits,
+    bytes_in: Arc<AtomicU64>,
+    bytes_out: Arc<AtomicU64>,
+    cancel: Arc<Notify>,
+) -> &'static str;   // 返回 close_reason
+```
+
+- `tokio::select!` 三路：WS 帧 / TCP 读 / `cancel.notified()`。
+- WS 只接受 `Binary` / `Ping` / `Pong` / `Close`；收到 `Text` 立刻关闭并返回 `protocol_violation`。
+- TCP 到 WS：`Message::Binary(bytes.into())`；WS 到 TCP：`stream.write_all()`，**不缓冲、不聚合、不切包**。
+- 字节计数同向：`bytes_in` = 客户端到目标机（与审计列同向）。
+- 空闲判定用「最后一次任意 WS 帧（含 Pong）时间」，后台 30s tick 检查；**不能**用「TCP 无字节」判空闲（静屏时 VNC / RDP 本来就没数据）。
+---
+
+## 5. API 契约
+
+### 5.1 路由一览（10 条 REST + 1 条 WebSocket）
+
+| # | 方法 | 路径 | 权限点 | 装配位置 | 说明 |
+|---|---|---|---|---|---|
+| 1 | GET | `/api/ops/desktop/targets` | `desktop:target:list` | 主 protected router | 目标列表 |
+| 2 | GET | `/api/ops/desktop/targets/{id}` | `desktop:target:list` | 主 protected router | 目标详情 |
+| 3 | POST | `/api/ops/desktop/targets` | `desktop:target:create` | 主 protected router | 新建（VNC 密码以密文入库） |
+| 4 | PUT | `/api/ops/desktop/targets/{id}` | `desktop:target:update` | 主 protected router | 编辑 |
+| 5 | DELETE | `/api/ops/desktop/targets/{id}` | `desktop:target:delete` | 主 protected router | 软删 |
+| 6 | POST | `/api/ops/desktop/targets/test` | `desktop:target:test` | 主 protected router | 草稿探活（未保存也能测） |
+| 7 | POST | `/api/ops/desktop/targets/{id}/probe` | `desktop:target:test` | 主 protected router | 已存目标探活 |
+| 8 | GET | `/api/ops/desktop/sessions` | `desktop:session:list` | 主 protected router | 会话审计列表 |
+| 9 | POST | `/api/ops/desktop/sessions` | `desktop:session:open` | **desktop_open_router**（叠 auth + authz） | 开会话并签发票据 |
+| 10 | DELETE | `/api/ops/desktop/sessions/{sessionId}` | `desktop:session:close` | 主 protected router | 强制关闭（幂等） |
+| 11 | GET | `/api/ops/desktop/sessions/{sessionId}/ws` | `desktop:session:attach` | **desktop_ws_router**（不叠 auth，票据鉴权） | WS 中继 |
+
+请求 / 响应形状（`POST /api/ops/desktop/sessions`）：
+
+```json
+{ "targetId": "1846723456789012", "viewOnly": false }
+```
+
+```json
+{
+  "code": 0,
+  "data": {
+    "sessionId": "1846723456789013",
+    "ticket": "9f2c...（uuid v4，60s 内单次有效）",
+    "ttl": 60,
+    "protocol": "vnc",
+    "viewOnly": false,
+    "target": { "id": "1846723456789012", "name": "测试机-桌面", "host": "10.20.1.31", "port": 5900 },
+    "vncPassword": "仅当平台代管 VNC 凭证时出现（见 §10.3 的边界说明）"
+  }
+}
+```
+
+> **为什么响应里会出现 VNC 密码**：RFB 的认证发生在**浏览器与目标机之间**，平台只转发字节，无法替前端完成握手。所以密码**必然**要到达前端；落库加密防的是「拖库」，不是「防发起会话的用户看到自己的密码」。默认建议**不存密码**（前端弹框输入），仅在「统一代管」场景才填。
+
+### 5.2 WebSocket 帧协议（**字节透明**）
+
+| 项 | 规则 |
+|---|---|
+| 子协议 | VNC：客户端声明 `Sec-WebSocket-Protocol: binary`（noVNC 默认行为），服务端必须**原样回显**该子协议；RDP：按 `iron-remote-desktop-rdp` 的 Web 传输要求（§9.3 P0 定版） |
+| 客户端 → 服务端 | `Binary` 帧 = RFB / RDP 原始字节，**原样** `write_all` 到 TCP；`Text` 帧 = 协议违规，立即关闭（code 4400） |
+| 服务端 → 客户端 | TCP 读到的字节**原样**包成 `Binary` 帧；不做合并、不做分包、不加帧头 |
+| 心跳 | 服务端每 30s 发一次 `Ping`；收到任意帧（含 `Pong`）刷新空闲计时 |
+| 关闭码 | `1000` 正常；`1008` 票据无效/过期；`1011` 目标断开；`4400` 协议违规（收到文本帧）；`4408` 空闲超时；`4429` 并发超限；`4502` 后端连不上目标 |
+| 不支持的帧 | `Ping` / `Pong` 透传处理（由 axum 自动回 Pong），`Close` 立即收敛并写审计 |
+
+### 5.3 错误口径
+
+| HTTP | 触发条件 | 中文文案 |
+|---|---|---|
+| 400 | `protocol` 不在枚举 / `targetId` 非法 / `view_only` 与 `viewOnly` 冲突 | `无效的参数：{detail}` |
+| 403 | 权限点缺失；目标不在允许网段 / 端口白名单 | `无权访问该目标：{reason}` |
+| 404 | 目标已软删 / 跨租户访问 | `目标不存在` |
+| 401 | 票据无效、已过期或已被消费 | `票据无效或已过期，请重新打开会话` |
+| 429 | 单用户 / 单目标并发超限 | `并发会话已达上限（当前上限 {limit}），请先关闭其他会话` |
+| 502 | `connect` / `probe` 失败 | `目标不可达：{host}:{port}（{io_error}）` |
+| 503 | `OPS_DESKTOP_ENABLED=false` | `远程桌面功能未启用（OPS_DESKTOP_ENABLED=false）` |
+| 504 | 连接超时（`connect_timeout_secs`） | `连接目标超时（{secs}s）` |
+
+> 全部错误经 `ApiError` + `ApiResponse` 统一包装，沿用 `ssh_routes.rs::map_service_error` 的写法；**不把凭证明文 / 密文 / 目标 IP 之外的内部细节放进响应**。
+
+---
+
+## 6. 前端实现
+
+### 6.1 依赖与加载策略
+
+| 包 / 资源 | 用途 | 加载方式 |
+|---|---|---|
+| `@novnc/novnc` | VNC 渲染 + RFB 协议 | `dynamic(() => import('@/components/desktop/VncViewer'), { ssr: false })` |
+| `@devolutions/iron-remote-desktop` | 协议无关 Web Component（canvas / 输入 / 剪贴板） | 同上，仅 RDP 分支加载 |
+| `@devolutions/iron-remote-desktop-rdp@0.8.0` | RDP 后端（WASM） | 同上；wasm 产物放 `apps/web/public/ironrdp/`，由 Next 静态直出 |
+| `next.config` | 保证 `*.wasm` 的 `Content-Type: application/wasm` | `headers()` 加一条 `source: '/ironrdp/:path*.wasm'` |
+
+三条硬性注意：
+
+1. **必须 `ssr: false`**：`iron-remote-desktop` 是 Web Component（依赖 `document` / `customElements`），SSR 直接崩。
+2. **包体大**：`iron-remote-desktop-rdp` unpacked 约 5.9 MB ⇒ 路由级懒加载 + `Cache-Control: public, max-age=31536000, immutable`。
+3. **只读是前端承诺**：`viewOnly` 只关掉输入事件与 `RFB` 的 `viewOnly` 选项；服务端字节透明，无法强制（§2 D5 / §10.3）。
+
+### 6.2 服务层（`apps/web/src/services/desktopService.ts`）
+
+| 函数 | HTTP 命令（`httpAdapter` 键） |
+|---|---|
+| `listDesktopTargets()` | `get_desktop_targets` |
+| `getDesktopTarget(id)` | `get_desktop_target` |
+| `createDesktopTarget(req)` | `create_desktop_target` |
+| `updateDesktopTarget(id, req)` | `update_desktop_target` |
+| `deleteDesktopTarget(id)` | `delete_desktop_target` |
+| `probeDesktopTarget(id)` | `probe_desktop_target` |
+| `probeDesktopDraft(req)` | `probe_draft_desktop_target` |
+| `listDesktopSessions(query)` | `get_desktop_sessions` |
+| `openDesktopSession(req)` | `open_desktop_session` |
+| `closeDesktopSession(sessionId)` | `close_desktop_session` |
+| `buildDesktopWsUrl(sessionId, ticket)` | **不进 `httpAdapter`**（照 `buildSshWsUrl` 的写法与注释） |
+
+### 6.3 页面与组件（`/ops/desktop`）
+
+| 组件 | 职责 |
+|---|---|
+| `DesktopTargetList` | 左侧列表：协议徽标（VNC / RDP）、状态灯（最近连接成功/失败）、只读标记、`?target=<id>` 直达 |
+| `DesktopViewer` | 右侧容器：按 `protocol` 切换 `VncViewer` / `RdpViewer`；顶栏（全屏 / 适应窗口 / 只读切换 / 剪贴板开关 / 断开） |
+| `VncViewer` | `new RFB(canvas, wsUrl, { credentials })`；`viewOnly` / `scaleViewport` / `clipViewport`；监听 `connect` / `disconnect` / `securityfailure` / `clipboard` |
+| `RdpViewer` | `element.module = RdpBackend`；`configBuilder().withDestination(host).withServerUrl(wsUrl)`；`credentialsCallback(() => ({ username, password, domain }))`；`ready` 事件里 `setEnableClipboard(true)`、`resize()` |
+| `TargetDialog` | 新建 / 编辑：协议切换时自动填默认端口（5900 / 3389）、VNC 密码、只读、并发上限、资产绑定 |
+
+### 6.4 票据与 URL
+
+- `openDesktopSession()` 拿到 `ticket` 后**立即**建 WS（票据 60s 内单次有效，禁止预取 / 缓存）。
+- URL 形如 `wss://<host>/api/ops/desktop/sessions/<sessionId>/ws?ticket=<ticket>`，与 `buildSshWsUrl` 同一份实现思路（跟随 `API_BASE` 的 http/https 推导 ws/wss）。
+- 页面卸载 / 主动断开 → `closeDesktopSession()`（幂等）；服务端在 WS 断开时同样写审计，两条路径都能收敛。
+
+### 6.5 四类降级提示（与容器终端同款口径）
+
+| 场景 | 判定 | 提示 |
+|---|---|---|
+| 无权限 | `openDesktopSession` 返回 403 | `无远程桌面权限，请联系管理员分配 desktop:session:open` |
+| 开关关闭 | 返回 503 | `远程桌面功能未启用（OPS_DESKTOP_ENABLED=false）` |
+| 目标不可达 | 返回 502 / 504 或 WS 关闭码 `4502` | `目标不可达：{host}:{port}`（附「先点『测试连通性』」引导） |
+| 前端加载失败 | wasm / 组件 import 失败 | `远程桌面组件加载失败，请刷新重试（RDP 需支持 WebAssembly 的浏览器）` |
+---
+
+## 7. 菜单与权限种子（四处逐字对齐）
+
+### 7.1 `crates/api/src/authz.rs`
+
+`ROUTE_PERMS` 追加 11 条（10 REST + 1 WS 也要登记，否则 `audit_route_coverage()` 会报「code-only 路由」）：
+
+```rust
+// ===== 图形远程桌面（VNC / RDP）=====
+// 权限点遵守「模块:资源[:动作]」：desktop:target:* / desktop:session:*
+("GET", "/api/ops/desktop/targets", "desktop:target:list"),
+("GET", "/api/ops/desktop/targets/{id}", "desktop:target:list"),
+("POST", "/api/ops/desktop/targets", "desktop:target:create"),
+("POST", "/api/ops/desktop/targets/test", "desktop:target:test"),
+("PUT", "/api/ops/desktop/targets/{id}", "desktop:target:update"),
+("DELETE", "/api/ops/desktop/targets/{id}", "desktop:target:delete"),
+("POST", "/api/ops/desktop/targets/{id}/probe", "desktop:target:test"),
+("GET", "/api/ops/desktop/sessions", "desktop:session:list"),
+("POST", "/api/ops/desktop/sessions", "desktop:session:open"),
+("DELETE", "/api/ops/desktop/sessions/{sessionId}", "desktop:session:close"),
+("GET", "/api/ops/desktop/sessions/{sessionId}/ws", "desktop:session:attach"),
+```
+
+`SERVICE_FORBIDDEN_ROUTES` 追加 1 条（WS 属于「浏览器直连、不应经 service 内部调用」的通道）：
+
+```rust
+("GET", "/api/ops/desktop/sessions/{sessionId}/ws"),
+```
+
+- **不加** `PUBLIC_ROUTES_DECL`：全部受保护（WS 的「免 auth 中间件」是靠票据 + 单独装配，不是公开路由）。
+- `audit_route_coverage()` 必须 0 警告；`cargo test -p api authz` 里「`SERVICE_FORBIDDEN_ROUTES` 必须在 `ROUTE_PERMS` 登记」的断言自动覆盖 WS 那条。
+
+### 7.2 `public_initial_data.sql` 新增 §11.5（必须位于「12. 默认角色菜单关联」之前）
+
+> 现状：菜单 62（`/ops/terminal`）、63（容器终端）、64（`/ops/monitor`）、65（`/ops/sftp`）已占用；按钮 166–192 已占用。本方案取**菜单 66**、按钮 **193–198**。实施前用一条 SQL 复核：`SELECT id, menu_name, order_num FROM public.sys_menu WHERE parent_id = 7 ORDER BY order_num;`
+
+```sql
+-- ==============================
+-- 11.5 运维终端（图形远程桌面 VNC / RDP）菜单（菜单 + 按钮）
+-- 说明：与运维采集 / SSH 终端共用目录 7；按钮行的 command_name / http_method / http_path
+--       必须与 §5.1 逐字一致，否则 authz 启动自检会把它们算成「code-only 路由」。
+-- ==============================
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 66, '远程桌面', 7, '/ops/desktop', '/ops/desktop/page', 'IconDeviceDesktop', 7, true, 'desktop:target:list', 2, false, 'get_desktop_targets', 'GET', '/api/ops/desktop/targets', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 66);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 193, '新增桌面目标', 66, NULL, NULL, NULL, 1, true, 'desktop:target:create', 3, true, 'create_desktop_target', 'POST', '/api/ops/desktop/targets', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 193);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 194, '编辑桌面目标', 66, NULL, NULL, NULL, 2, true, 'desktop:target:update', 3, true, 'update_desktop_target', 'PUT', '/api/ops/desktop/targets/{id}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 194);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 195, '删除桌面目标', 66, NULL, NULL, NULL, 3, true, 'desktop:target:delete', 3, true, 'delete_desktop_target', 'DELETE', '/api/ops/desktop/targets/{id}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 195);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 196, '测试连通性', 66, NULL, NULL, NULL, 4, true, 'desktop:target:test', 3, true, 'probe_desktop_target', 'POST', '/api/ops/desktop/targets/{id}/probe', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 196);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 197, '打开桌面会话', 66, NULL, NULL, NULL, 5, true, 'desktop:session:open', 3, true, 'open_desktop_session', 'POST', '/api/ops/desktop/sessions', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 197);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 198, '桌面接入(WS)', 66, NULL, NULL, NULL, 6, true, 'desktop:session:attach', 3, true, 'attach_desktop_session', 'GET', '/api/ops/desktop/sessions/{sessionId}/ws', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 198);
+```
+
+### 7.3 前端两处映射
+
+- `apps/web/src/utils/adapters/httpAdapter.ts`：在 §「运维终端（SSH）」之后新增 §「图形远程桌面」，10 条命令（与 §6.2 表格逐字一致），并保留同款注释「WS 通道走 `buildDesktopWsUrl`，不经过本映射表」。
+- `apps/web/src/components/Sidebar.tsx` 的 `ICON_MAP`：新增 `IconDeviceDesktop`（Tabler），与菜单 66 的 `icon` 字段逐字对应。
+---
+
+## 8. 任务拆分与验收
+
+| 阶段 | 任务 | 产出 | 验收 |
+|---|---|---|---|
+| **P0 spike**（1–3 天，**先做，决定后续形态**） | 见 §9.3 的 6 条 | 一页结论记录（§9.3 表格）+ 一个 80 行的 axum WS 泵样例 | 6 条全部有明确结论；若不通过则按 §9.3 的分叉决策执行 |
+| **P1 后端**（≈1 周） | DDL + models + `remote-desktop` crate + `desktop_service` + `desktop_ticket` + `desktop_routes` + `desktop_relay` + `authz` 登记 + 种子 SQL + apidoc | 10 REST + 1 WS 全部可 curl 调通；`cargo test` 全绿 | §0.3 后端 / 安全 / 数据三条 |
+| **P2 前端**（≈1 周） | `desktopService.ts` + `httpAdapter` + `/ops/desktop` 页面 + `VncViewer` + `RdpViewer` + 四类降级 + 菜单图标 | 页面可用：VNC 与 RDP 各能连上并操作 | §0.3 前端条 |
+| **P3 增强**（可选） | 会话最长时长、二进制剪贴板、文件传输（RDP `RdpFileTransferProvider`）、水印、会话录屏（保留 WS 字节流写文件 + 回放） | — | 另立清单 |
+
+---
+
+## 9. 验证矩阵
+
+### 9.1 自动化
+
+| 命令 | 覆盖 |
+|---|---|
+| `cargo test -p remote-desktop` | CIDR / 端口白名单 / `DesktopProtocol::parse` / `resolve()` 拒绝分支 / 探活报文常量 |
+| `cargo test -p service desktop` | 配额（用户 / 目标）、开关关闭、`finish()` 的 `with_schema` 还原、软删 |
+| `cargo test -p api desktop` | 路由模板、`map_service_error` 映射、票据绑定字段校验 |
+| `cargo test -p api authz` | `ROUTE_PERMS` / `SERVICE_FORBIDDEN_ROUTES` / `audit_route_coverage()` |
+| `cargo test -p apidoc` | 10 条 REST 的 OpenAPI 结构（WS 不登记） |
+| `cargo check -p service -p api` | 装配正确 |
+| `pnpm --filter web exec tsc --noEmit` | 前端类型 0 错误 |
+
+### 9.2 手工冒烟（实施的最后一关）
+
+1. `OPS_DESKTOP_ENABLED=false` 起服务 ⇒ `/api/ops/desktop/targets` 返回 503 且中文文案正确。
+2. 置 `true`，新建一个 VNC 目标（`10.20.1.31:5900`）⇒ 点「测试连通性」返回 `RFB 003.008` 横幅与 RTT。
+3. 新建一个**公网**目标（如 `8.8.8.8:3389`）⇒ 建会话被拒（403，提示不在允许网段），**不是**连上再断。
+4. 用 `?target=<id>` 直达，打开 VNC 会话，拖窗口 / 打字 / 复制粘贴文本，关页面后 `ops_desktop_session` 出现 `closed` 行且 `bytes_in/out` 非 0。
+5. 同一用户开 3 个会话（上限 2）⇒ 第 3 个 429；关掉一个后可再开。
+6. `DELETE /sessions/{id}` 后 WS 立刻收到关闭（码 1000），审计 `close_reason=forced`。
+7. 把 VNC 服务停掉再开会话 ⇒ 502 + 中文提示；页面出现「目标不可达」降级。
+8. RDP 目标同样跑一遍 3–7（用 Windows 机或 `xrdp`）。
+
+### 9.3 P0 spike 验收口径（**本方案能否成立的分水岭**）
+
+目标：在不写任何业务代码的前提下，验证「自研 WS 泵 + 现成前端组件」这条链路真实可用。做法是用一个 80 行的 axum 路由（`/spike/ws?dst=host:port`，不鉴权、只在本机跑）把 WS 直接桥到 TCP，然后让官方 demo 连上来。
+
+| # | 待验证事项 | 判定标准（**可判定，不接受「差不多」**） | 不通过怎么办 |
+|---|---|---|---|
+| S1 | `@devolutions/iron-remote-desktop` 的 WS 传输能否连「裸 TCP 桥」 | 用 `npm i` 装 `@devolutions/iron-remote-desktop@0.8.x` + `-rdp@0.8.0`，`RdpBackend` 连接到本地桥后 **canvas 出现真实桌面画面**；同时记录 `ConfigBuilder` 实际可用的字段名（`withServerUrl` / `withDestination` 是否存在、语义） | 改用 **Devolutions Gateway 免费版**（`jet`）作为 WS ↔ RDP 代理，平台侧只连 Gateway；协议解析仍在浏览器，仍属「不研发协议服务端」 |
+| S2 | WS 子协议 / 帧形态 | 抓包或加日志确认：客户端是否要求特定 `Sec-WebSocket-Protocol`、帧是否为「一个 WS 帧 = 一段 RDP 字节」的裸字节；若是 envelope 则记录封装格式 | 有 envelope 时：中继层加最小解包/回包（仍无需理解 RDP PDU），并把结论写回 §5.2 |
+| S3 | `xrdp` 与 WASM 客户端的兼容性 | `xrdp.ini` 置 `security_layer=tls` 后：Windows 自带的 `mstsc` 与 WASM 客户端**都能**登录到桌面；再试默认 `negotiate`（含 NLA）并记录是否可用 | 只能用 `tls` 就写进目标机清单（`远程桌面目标机（xrdp+TigerVNC）安装与安全配置清单.md` §4）；若连 `tls` 也不通，RDP 资产本期先不做 |
+| S4 | noVNC 与 TigerVNC | `new RFB(canvas, 'ws://127.0.0.1:PORT/spike/ws?dst=...')` 能出画面、能打字、能双向文本剪贴板（`clipboardPasteFrom` 生效） | 换 `x11vnc` 或调整 TigerVNC 编码（`-Tight` / `-ZRLE`）后复测；noVNC 侧无需改代码 |
+| S5 | 性能基线 | 1080p 静态桌面：中继进程 CPU < 3%，单会话内存增量 < 5 MB；视频/滚动场景下 CPU 仍由目标机编码主导（中继不成为瓶颈） | 若中继 CPU 异常，检查是否误加了缓冲/拷贝（`Vec` 复制、`Bytes` 拼接） |
+| S6 | 票据与关闭收敛 | 票据 60s 内可用、复用第二次被拒（409）；`DELETE` 后 WS 在 1s 内关闭；WS 断开后审计行落 `closed`。可在 spike 里用最小内存版票据验证 | 说明「关闭联动」设计需调整（如改用 `CancellationToken` 而非 `Notify`） |
+
+**结论记录模板**（spike 完成后原样填进本节的表下，作为方案定稿依据）：
+
+```text
+S1 结论：通过 / 不通过（走 Gateway）｜ConfigBuilder 实际字段：____
+S2 结论：裸字节 / envelope（格式：____）｜子协议：____
+S3 结论：xrdp tls=可用 / negotiate=可用 / 均不可用｜WASM 客户端版本：____
+S4 结论：noVNC 出图=是/否｜剪贴板=是/否｜使用的编码：____
+S5 结论：中继 CPU=__%｜单会话内存增量=__MB
+S6 结论：票据单次消费=是/否｜DELETE 到 WS 关闭=__ms
+结论日期：____  执行人：____
+```
+
+**分叉决策**（spike 结束后必须二选一，不允许悬空）：
+
+- S1–S4 全通过 ⇒ 按本方案 P1 → P2 推进。
+- S1 不通过 ⇒ RDP 侧改挂 Devolutions Gateway（免费版），平台只做「票据 + 到 Gateway 的 WS 中继」；其余章节不变（VNC 侧不受影响）。
+- S3 完全不通过且不接受 Gateway ⇒ RDP 资产本期不做，只交付 VNC；或退到 §2 D1 方案 B（服务端转码），另立文档。
+---
+
+## 10. 风险与限制
+
+### 10.1 IronRDP Web 客户端与自研 WS 泵的握手（**最高风险**）
+
+- 事实：`iron-remote-desktop` 自述为「protocol-agnostic Web Component」，RDP 能力在 `iron-remote-desktop-rdp`；仓库里同时存在 `iron-svelte-client`（官方 demo）与 Devolutions Gateway（生产用）。**官方未承诺「可以连任意裸 TCP 桥」**，上游明说 demo「not intended to be used in production as-is」。
+- 影响：若 S1/S2 不通过，RDP 侧需要多一跳 Gateway（多一个部署物、多一份运维），但**通道形态与审计口径不变**。
+- 缓解：P0 spike 先跑（§9.3）；方案里 RDP 与 VNC 的解耦已经做到「RDP 出问题不影响 VNC 上线」。
+
+### 10.2 目标机必须装软件（「不研发协议服务端」的代价）
+
+- Linux 资产要装 `xrdp` 与 / 或 `tigervnc-server`，并开监听端口；Windows 资产要允许 RDP。
+- 安全面因此扩大：3389 / 5900 一旦对公网开放等于把主机挂到公网上。**必须**按 [`远程桌面目标机（xrdp+TigerVNC）安装与安全配置清单.md`](./远程桌面目标机（xrdp+TigerVNC）安装与安全配置清单.md) 做「仅平台后端 IP 可达」的收口，并在 `DESKTOP_ALLOWED_CIDRS` 侧二次收口。
+- 未装软件 / 端口不通的资产，平台只能给出「目标不可达」提示，不能替用户装包（本期不做 agent 下发）。
+
+### 10.3 审计粒度与「只读模式」的真实边界
+
+- 审计只能到**会话级**（谁 / 何时 / 哪台 / 协议 / 字节数 / 关闭原因）。图形协议里的人眼操作**无法**做命令级审计；命令级审计仍走已有的 SSH 终端。
+- **`view_only` 是前端承诺，不是服务端强制**：中继是字节透明的，服务端分不清「输入方向」与「图像方向」，也没有解密能力（RDP 走 TLS / CredSSP，VNC 认证在客户端协商）。页面上必须提示「只读仅防误操作，不是权限边界」。
+- **VNC 密码必然到达前端**：RFB 认证是浏览器 ↔ 目标机的握手，平台无法代办。`auth_config_enc` 的加密只解决「拖库」问题；因此默认策略是**不存密码**（打开会话时前端弹框输入），仅在需要统一代管时才落库，并由 `POST /sessions` 一次性回给会话发起人（受 `desktop:session:open` 保护、不进日志）。
+- 因此：真正的权限边界是「能不能连上这台目标」（`desktop:session:open` + 目标网段白名单），而不是「连上后能不能操作」。
+
+### 10.4 环境变量
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `OPS_DESKTOP_ENABLED` | `false` | 总开关；关闭时全部接口 503 |
+| `DESKTOP_TICKET_TTL_SECS` | `60` | WS 票据有效期（单次消费） |
+| `DESKTOP_ALLOWED_CIDRS` | 私网段（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`） | 允许连接的目标网段；逗号分隔 |
+| `DESKTOP_ALLOWED_PORTS` | `5900,5901,3389` | 允许连接的目标端口；逗号分隔 |
+| `DESKTOP_MAX_SESSIONS_PER_USER` | `2` | 单用户并发会话上限 |
+| `DESKTOP_IDLE_TIMEOUT_SECS` | `900` | 空闲超时（按「最后一次 WS 帧」计） |
+| `DESKTOP_CONNECT_TIMEOUT_SECS` | `10` | 建连超时 |
+
+### 10.5 已知未覆盖（本期明确不承诺）
+
+| 项 | 说明 |
+|---|---|
+| 音频重定向 | RDP 侧需 `ironrdp-rdpsnd` 支持，WASM 包里是否开放需 spike 确认；VNC 协议本身无音频 |
+| 多显示器 | noVNC 只渲染单屏；RDP 侧 `displayControl` 扩展留 P3 |
+| 二进制剪贴板 / 文件拖拽 | VNC 只有文本；RDP 侧 `RdpFileTransferProvider` 留 P3 |
+| 单实例 / sticky | 与 SSH 方案一致：WS 与 TCP 的连接只存在于持有它的进程内，依赖 WS 天然粘在同一实例（网关多实例时不得跨实例重连） |
+| 目标机软件生命周期 | 装包、升级、证书轮换均在目标机侧，本方案不纳管 |
+| 浏览器兼容性 | 需 WebAssembly + `WebSocket`；IE / 老 Edge / 部分国产内核浏览器未验证 |
+
+---
+
+## 11. 实施进度与遗留（2026-12-08 实机核对）
+
+### 11.1 已完成并验证
+
+| 步 | 产出（落盘位置） | 验证命令 | 结果 |
+|---|---|---|---|
+| S0 spike | `crates/ws-spike/`（WS↔TCP 字节桥 + `/spike/probe` 探活 + 一次性票据 + 页面自报日志）；`script/spike/{vnc.html,rdp.html,README.md,task.cmd,svc.cmd,tsc.cmd}` | `cargo test -p ws-spike` | ✅ 3/3 通过 |
+| S1 数据层 | `terminal_module_migration.sql`（两表，挂现有迁移）；`models.rs`（`OpsDesktopTarget` / `OpsDesktopSession`） | `cargo check -p database` | ✅ EXIT=0 |
+| S2 契约 crate | `crates/remote-desktop/`（`DesktopProtocol` / `HostAllowlist` / `connect` / `probe` / `RelayLimits`，零第三方协议依赖） | `cargo test -p remote-desktop` | ✅ 14/14 通过 |
+| S3 service | `crates/service/src/desktop_service.rs`（CRUD + 探活 + 配额 + 会话 hub + 审计 + `open_stream`） | 随 S4 一并 check | ✅ 编译通过 |
+| S4 api | `api/src/{desktop_ticket,desktop_relay,desktop_routes}.rs` + `lib.rs`（两支子 router + 8 条 REST） | `cargo check -p api` | ✅ 编译通过 |
+| S5 权限/文档 | `authz.rs`（`ROUTE_PERMS` 11 条 + `SERVICE_FORBIDDEN_ROUTES` 3 条）；`apidoc/src/openapi.rs`（10 条 REST） | `cargo check -p apidoc` | ✅ 编译通过 |
+| S6 种子 | `public_initial_data.sql` §11.5（菜单 **66** + 按钮 **193–198**，位于 §12 之前，幂等） | 幂等重跑 | ✅ 结构核对通过 |
+| S7 前端服务 | `apps/web/src/services/desktopService.ts`（10 方法 + `buildDesktopWsUrl`）；`httpAdapter.ts` 10 条命令 | `pnpm --filter web exec tsc --noEmit` | ✅ EXIT=0 |
+| S8 前端页面 | `app/ops/desktop/page.tsx` + `components/Ops/DesktopViewer.tsx`（noVNC 懒加载，失败给安装提示） | 同上 | ✅ 类型通过 |
+| S9 图标 | `Sidebar.tsx` 的 `ICON_MAP` **已存在** `IconDeviceDesktop`，零改动 | — | ✅ |
+
+> 实施期修正的真实问题（供后续参考）：`DashMap::get` 需 `&i64`；`AuthPrincipal` 必须从 `super::auth` 导入（`authz` 里的同名是私有再导出）；axum 0.8 的 `WebSocket` **没有** `close()`，用 `send(Message::Close(None))`；noVNC 实例需自定义最小接口 `RfbLike` 才能通过 `tsc`。
+
+### 11.2 遗留项（**必须先处理这 4 条，才算真正可用**）
+
+| # | 遗留 | 影响 | 处理方式 |
+|---|---|---|---|
+| L1 | **service / api 的单测未跑通** | 编译已绿，但 `desktop_service` 的 7 个单测与 `desktop_ticket` 的 4 个单测尚未执行过；本机终端会话被反复打断（多个 cargo 抢构建锁死锁，已清理 5 个僵尸进程） | 在稳定终端执行：`cargo test -p service --lib desktop`、`cargo test -p api --lib desktop`；若失败按 §9.1 修 |
+| L2 | **S0 的浏览器段未执行**（§9.3 的 S1/S2/S4 结论为空） | RDP 走「自研泵」还是「Devolutions Gateway」仍悬空 | ① `pnpm add -w -D @novnc/novnc @devolutions/iron-remote-desktop @devolutions/iron-remote-desktop-rdp@0.8.0`；② 产物复制到 `script/spike/vendor/{novnc,ironrdp,ironrdp-rdp}/`；③ `cargo run -p ws-spike` 后开 `http://127.0.0.1:17001/`（VNC 页）与 `/rdp`（RDP 页）；④ 把 `script/spike/spike-log.txt` 的事实填回 §9.3 |
+| L3 | **RDP 渲染器留白** | `DesktopViewer` 对 `rdp` 只给「需安装 IronRDP 包」提示，**未接** IronRDP WASM | 依赖 L2 的 S1/S2 结论：走自研泵则按 `ConfigBuilder` 实际字段接线；走 Gateway 则前端只改 `withServerUrl` 指向 Gateway |
+| L4 | **`crates/ws-spike` 仍在工作区里** | 它是 `crates/*` 通配成员，会参与全量构建（目前无害，编译已验证） | spike 结论落档后删除：`Remove-Item -Recurse -Force apps\backend\src-tauri\crates\ws-spike, script\spike`（无需改根 `Cargo.toml`） |
+
+### 11.3 未纳入本期、按原计划后置
+
+| 项 | 归属 |
+|---|---|
+| 音频重定向、多显示器、USB/打印机/磁盘重定向、二进制剪贴板、双向文件拖拽 | P3（§0.2 / §10.5） |
+| 会话最长时长（`DESKTOP_MAX_DURATION_SECS`） | P2 增强 |
+| 桌面端（Tauri）原生 RDP 客户端拉起 | 不在本方案（前端纯 HTTP 单通道） |
+| 审计报表页（会话历史筛选/导出） | 后续迭代（当前只有 `GET /sessions` 列表） |
+
+### 11.4 上线前的 Go/No-Go 判定
+
+1. L1 全绿 + L2 的 S1–S4 有结论 + L3 至少 VNC 端到端可用 ⇒ **可以按「仅 VNC」放量**。
+2. RDP 要放量必须额外满足：S1 通过（或已接 Gateway）且 S3（xrdp `security_layer` 组合）有明确可用配置。
+3. 目标机侧必须已完成《远程桌面目标机（xrdp+TigerVNC）安装与安全配置清单》§6 的双层收口，否则**禁止上线**（等于把 3389/590x 暴露到公网）。
+
+---
+
+## 12. 变更记录
+
+| 日期 | 变更 | 说明 |
+|---|---|---|
+| 2026-12-08 | 初稿 | 形态定为「纯中继（A）+ 浏览器端解码」；给出 10 REST + 1 WS 契约、两表 DDL、10 条权限点 + 菜单 66 / 按钮 193–198、P0 spike 六条验收口径；目标机安装与加固独立成文 |
+| 2026-12-08 | 实施 P1/P2 骨架 | 新增 §11「实施进度与遗留」；`remote-desktop` crate / `desktop_service` / `desktop_ticket` / `desktop_relay` / `desktop_routes` / 种子 / 前端 service 与页面全部落盘；`cargo check -p service -p api -p apidoc` 与 `tsc --noEmit` 均 EXIT=0；订正 §5.1（VNC 密码必然到前端）与 §5.3（票据失效 401） |

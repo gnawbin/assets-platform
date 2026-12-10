@@ -135,6 +135,8 @@ fn map_ssh_error(err: SshError) -> SshMonitorError {
         | SshError::Rejected(message)
         | SshError::Credential(message) => SshMonitorError::BadRequest(message),
         SshError::Closed(message) | SshError::Other(message) => SshMonitorError::Upstream(message),
+        // SFTP 通道错误不该出现在监控链路上；到来时按上游故障处理，避免漏映射
+        SshError::Sftp(failure) => SshMonitorError::Upstream(failure.to_string()),
     }
 }
 

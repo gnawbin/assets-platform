@@ -138,7 +138,9 @@ impl IntoResponse for ApiError {
             403 => StatusCode::FORBIDDEN,
             404 => StatusCode::NOT_FOUND,
             409 => StatusCode::CONFLICT,
+            413 => StatusCode::PAYLOAD_TOO_LARGE,
             429 => StatusCode::TOO_MANY_REQUESTS,
+            502 => StatusCode::BAD_GATEWAY,
             503 => StatusCode::SERVICE_UNAVAILABLE,
             // 容器日志 / 性能：上游（Docker daemon / APIServer）超时
             504 => StatusCode::GATEWAY_TIMEOUT,

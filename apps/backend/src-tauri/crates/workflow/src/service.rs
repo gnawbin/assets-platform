@@ -23,6 +23,8 @@ use uuid::Uuid;
 pub struct TenantWorkflowRuntime {
     pub schema: String,
     pub engine: Arc<WorkflowEngine>,
+    /// 引擎端口：后续接 Camunda 8 时按 `engine_type` 切换实现（当前恒为 bpmninja）
+    pub engine_port: Arc<dyn crate::engine::WorkflowEnginePort>,
     pub checkpoints: Arc<PostgresCheckpointer>,
     pub runner: Arc<AgentGraphRunner>,
     /// 沙箱内 Agent 执行器（`SANDBOX_AGENT_IN_SANDBOX=true` 且 `mode=openshell` 时启用）
@@ -85,6 +87,8 @@ impl WorkflowManager {
             WorkflowEngine::new()
                 .with_persistence(persistence.clone() as Arc<dyn WorkflowPersistence>),
         );
+        let engine_port: Arc<dyn crate::engine::WorkflowEnginePort> =
+            Arc::new(crate::engine::BpmninjaEnginePort::new(engine.clone()));
 
         database::with_schema(schema.clone(), async {
             restore_engine(&engine, persistence.as_ref()).await
@@ -103,6 +107,7 @@ impl WorkflowManager {
         Ok(Arc::new(TenantWorkflowRuntime {
             schema,
             engine,
+            engine_port,
             checkpoints,
             runner,
             sandbox_runner,

@@ -24,6 +24,7 @@ pub mod agent;
 pub mod approval_group;
 pub mod assignee;
 pub mod bpmn;
+pub mod engine;
 pub mod persistence;
 pub mod projection;
 // 沙箱执行节点：供 ServiceTask worker 复用（只依赖 sandbox 契约）
@@ -35,6 +36,10 @@ pub mod workflow_service;
 
 pub use agent::{AgentConfig, AgentGraphRunner, AgentInvocation, AgentOutcome};
 pub use approval_group::GroupRow;
+pub use engine::{
+    camunda8_enabled, camunda8_enabled_with, camunda8_strict, resolve_engine, BpmninjaEnginePort,
+    EngineInstanceState, EngineSelection, EngineType, EngineUserTask, WorkflowEnginePort,
+};
 pub use types::ApprovalDecisionResult;
 pub use assignee::{engine_assignee, resolve_approval_groups, ApprovalNodeConfig};
 pub use bpmn::{BpmnCompiler, CompiledBpmn};
@@ -65,15 +70,35 @@ mod tests {
     }
 
     #[test]
-    fn definition_hash_changes_with_node_config() {
+    fn definition_hash_is_xml_only() {
+        // D2：IR 不再是真源，XML 未变时 IR 差异不得改变指纹
         let first = BpmnCompiler::hash("<bpmn/>", &sample_definition("总结"));
         let second = BpmnCompiler::hash("<bpmn/>", &sample_definition("总结并审批"));
-        assert_ne!(first, second, "节点配置变化必须导致定义指纹变化");
-        assert_eq!(
-            first,
-            BpmnCompiler::hash("<bpmn/>", &sample_definition("总结")),
-            "相同输入必须得到相同指纹"
-        );
+        assert_eq!(first, second, "XML 相同时指纹必须相同（IR 不参与）");
+        assert!(first.starts_with("v2:"), "指纹必须带算法版本前缀: {first}");
+
+        let changed = BpmnCompiler::hash("<bpmn version=\"2\"/>", &sample_definition("总结"));
+        assert_ne!(first, changed, "XML 变化必须导致指纹变化");
+    }
+
+    #[test]
+    fn compile_rejects_zeebe_dialect() {
+        let xml = r###"<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:zeebe="http://camunda.org/schema/zeebe/1.0"
+                  id="Definitions_1" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="Process_1" isExecutable="true">
+    <bpmn:startEvent id="Start_1" />
+    <bpmn:serviceTask id="Task_1">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="ai-agent-task" />
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+  </bpmn:process>
+</bpmn:definitions>"###;
+
+        let error = BpmnCompiler::compile(xml).expect_err("zeebe 方言必须被拒绝");
+        assert!(error.contains("zeebe"), "错误信息需指明方言问题: {error}");
     }
 
     #[test]
@@ -139,7 +164,7 @@ mod tests {
             ..Default::default()
         };
 
-        let compiled = BpmnCompiler::compile(approval_definition_xml(), &definition)
+        let compiled = BpmnCompiler::compile_with_ir(approval_definition_xml(), &definition)
             .expect("标准 BPMN 应可编译");
 
         match compiled.definition.nodes.get("Agent_1") {
@@ -165,7 +190,7 @@ mod tests {
             ..Default::default()
         };
 
-        let compiled = BpmnCompiler::compile(approval_definition_xml(), &definition)
+        let compiled = BpmnCompiler::compile_with_ir(approval_definition_xml(), &definition)
             .expect("标准 BPMN 应可编译");
 
         match compiled.definition.nodes.get("Approve_1") {
@@ -193,7 +218,7 @@ mod tests {
             ..Default::default()
         };
 
-        let compiled = BpmnCompiler::compile(approval_definition_xml(), &definition)
+        let compiled = BpmnCompiler::compile_with_ir(approval_definition_xml(), &definition)
             .expect("会签审批应可编译");
 
         match compiled.definition.nodes.get("Approve_1") {

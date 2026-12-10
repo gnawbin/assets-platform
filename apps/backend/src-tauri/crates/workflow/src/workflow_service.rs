@@ -544,7 +544,7 @@ impl WorkflowService {
             .or_else(|| definition.bpmn_xml.clone())
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| "工作流缺少 BPMN XML，请在编辑器中保存后再执行".to_string())?;
-        let compiled = BpmnCompiler::compile(&xml, &definition)?;
+        let compiled = BpmnCompiler::compile_with_ir(&xml, &definition)?;
 
         // 审批组计划必须在启动实例前解析，失败则整个执行失败。
         let input_variables = variables_from_input(input.input_data.clone());
@@ -571,7 +571,8 @@ impl WorkflowService {
         .bind(workflow.id)
         .bind(user_id)
         .bind(input.input_data.clone())
-        .bind(definition_key)
+        // engine_definition_key 列已是 TEXT（P2）
+        .bind(definition_key.to_string())
         .fetch_one(&pool)
         .await
         .map_err(|e| format!("创建执行记录失败: {e}"))?;
@@ -609,8 +610,9 @@ impl WorkflowService {
             prefix
         )))
         .bind(execution_id)
-        .bind(instance_id)
-        .bind(definition_key)
+        // engine_instance_id / engine_definition_key 列已是 TEXT（P2）
+        .bind(instance_id.to_string())
+        .bind(definition_key.to_string())
         .execute(&pool)
         .await
         .map_err(|e| format!("更新执行记录失败: {e}"))?;
@@ -736,20 +738,20 @@ impl WorkflowService {
             return Ok(());
         }
 
-        if let Some(instance_id) = row_string(&row, "engine_instance_id")
-            .and_then(|value| Uuid::parse_str(&value).ok())
+        if let Some(instance_ref) =
+            row_string(&row, "engine_instance_id").filter(|value| !value.trim().is_empty())
         {
             let schema = database::current_schema_name();
             let manager = WorkflowManager::global()?;
             let runtime = manager.runtime(&schema).await?;
             let result = database::with_schema(schema.clone(), async {
-                runtime.engine.delete_instance(instance_id).await
+                runtime.engine_port.cancel(&instance_ref).await
             })
             .await;
             if let Err(error) = result {
                 tracing::warn!(
-                    "停止引擎实例失败（可能已归档）: instance_id={}, error={}",
-                    instance_id,
+                    "停止引擎实例失败（可能已归档）: instance_ref={}, error={}",
+                    instance_ref,
                     error
                 );
             }
@@ -785,7 +787,7 @@ impl WorkflowService {
         let schema = database::current_schema_name();
         let manager = WorkflowManager::global()?;
         let runtime = manager.runtime(&schema).await?;
-        let tasks = runtime.engine.get_pending_user_tasks_enriched().await;
+        let tasks = runtime.engine_port.list_user_tasks().await?;
         if tasks.is_empty() {
             return Ok(Vec::new());
         }
@@ -813,7 +815,7 @@ impl WorkflowService {
         let mut list = Vec::new();
         for task in tasks {
             let row = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
-                .bind(task.instance_id)
+                .bind(task.instance_id.to_string())
                 .fetch_optional(&pool)
                 .await
                 .map_err(|e| format!("查询审批任务所属执行记录失败: {e}"))?;
@@ -829,7 +831,7 @@ impl WorkflowService {
                 continue;
             }
 
-            let instance = runtime.engine.get_instance_details(task.instance_id).await.ok();
+            let instance = runtime.engine_port.get_instance(&task.instance_id).await.ok();
             let interrupt_payload = instance
                 .as_ref()
                 .and_then(|instance| instance.variables.get("agent_interrupt").cloned())
@@ -849,8 +851,8 @@ impl WorkflowService {
                 };
                 let group = crate::approval_group::ensure_group(
                     exec_id,
-                    task.instance_id,
-                    task.task_id,
+                    &task.instance_id.to_string(),
+                    &task.task_id.to_string(),
                     &task.node_id,
                     plan,
                 )
@@ -858,7 +860,7 @@ impl WorkflowService {
                 if include_all {
                     let mut item = crate::approval_group::group_pending_task(
                         &group,
-                        task.task_id,
+                        &task.task_id.to_string(),
                         &ApprovalMember {
                             user_id: task.assignee.clone(),
                             user_name: "审批组".to_string(),
@@ -876,12 +878,12 @@ impl WorkflowService {
                     let Some(member) = group.member(user_id) else {
                         continue;
                     };
-                    if crate::approval_group::has_voted(task.task_id, user_id).await? {
+                    if crate::approval_group::has_voted(&task.task_id.to_string(), user_id).await? {
                         continue;
                     }
                     crate::approval_group::group_pending_task(
                         &group,
-                        task.task_id,
+                        &task.task_id.to_string(),
                         member,
                         false,
                     )
@@ -936,18 +938,18 @@ impl WorkflowService {
         variables: Value,
         user_id: i64,
     ) -> Result<ApprovalDecisionResult, String> {
-        let task_uuid = Uuid::parse_str(task_id.trim())
-            .map_err(|e| format!("无效的审批任务ID: {task_id}（{e}）"))?;
+        let task_ref = task_id.trim().to_string();
         let schema = database::current_schema_name();
         let manager = WorkflowManager::global()?;
         let runtime = manager.runtime(&schema).await?;
 
+        // P4：待办查询统一走引擎端口（引擎键一律字符串，兼容 UUID / int64）
         let task = runtime
-            .engine
-            .get_pending_user_tasks_enriched()
-            .await
+            .engine_port
+            .list_user_tasks()
+            .await?
             .into_iter()
-            .find(|item| item.task_id == task_uuid)
+            .find(|item| item.task_id == task_ref)
             .ok_or_else(|| format!("审批任务 {task_id} 不存在或已处理"))?;
 
         let mut variable_map = variables_from_input(Some(variables));
@@ -972,16 +974,12 @@ impl WorkflowService {
              ORDER BY created_at DESC LIMIT 1",
             prefix
         )))
-        .bind(task.instance_id)
+        .bind(task.instance_id.to_string())
         .fetch_optional(&pool)
         .await
         .map_err(|e| format!("查询审批任务所属执行记录失败: {e}"))?;
 
-        let instance = runtime
-            .engine
-            .get_instance_details(task.instance_id)
-            .await
-            .ok();
+        let instance = runtime.engine_port.get_instance(&task.instance_id).await.ok();
         // Agent 审批中断（普通人工审批节点没有该变量 → 不写 Agent 审计）
         let agent_interrupt = instance
             .as_ref()
@@ -1021,8 +1019,8 @@ impl WorkflowService {
 
             let (result, final_approved) = crate::approval_group::submit_vote(
                 execution_id_num,
-                task.instance_id,
-                task.task_id,
+                &task.instance_id.to_string(),
+                &task.task_id.to_string(),
                 &task.node_id,
                 user_id,
                 &variable_map,
@@ -1033,7 +1031,7 @@ impl WorkflowService {
             final_decision = final_approved;
 
             if let Some(approved) = final_decision {
-                let votes = crate::approval_group::list_votes(task.task_id)
+                let votes = crate::approval_group::list_votes(&task.task_id.to_string())
                     .await
                     .unwrap_or_default();
                 variable_map.insert("approval_votes".to_string(), json!(votes));
@@ -1053,8 +1051,8 @@ impl WorkflowService {
                 }
                 database::with_schema(schema.clone(), async {
                     runtime
-                        .engine
-                        .complete_user_task(task_uuid, variable_map.clone())
+                        .engine_port
+                        .complete_user_task(&task.task_id, variable_map.clone())
                         .await
                 })
                 .await
@@ -1086,8 +1084,8 @@ impl WorkflowService {
             }
             database::with_schema(schema.clone(), async {
                 runtime
-                    .engine
-                    .complete_user_task(task_uuid, variable_map.clone())
+                    .engine_port
+                    .complete_user_task(&task.task_id, variable_map.clone())
                     .await
             })
             .await
@@ -1143,7 +1141,7 @@ impl WorkflowService {
 
         tracing::info!(
             "审批任务已完成: task_id={}, node_id={}, instance_id={}, status={}",
-            task_uuid,
+            task.task_id,
             task.node_id,
             task.instance_id,
             decision.status
@@ -1184,7 +1182,7 @@ impl WorkflowService {
             prefix
         )))
         .bind(workflow.id)
-        .bind(key)
+        .bind(key.to_string())
         .bind(version)
         .bind(compiled.hash.as_str())
         .execute(&pool)
