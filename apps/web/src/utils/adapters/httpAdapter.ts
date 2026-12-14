@@ -274,6 +274,39 @@ export const COMMAND_ROUTE_MAP: Record<string, RouteMapping> = {
     list_parse_tasks: { method: 'GET', path: '/api/tasks' },
     get_parse_task: { method: 'GET', path: '/api/tasks/{taskId}' },
 
+    // ======================== MCP 资产治理（P1） ========================
+    // {serviceId} / {toolName} 与前端命令参数名逐字一致；执行结果的 arguments 走 body
+    list_mcp_services: { method: 'GET', path: '/api/mcp/services' },
+    create_mcp_service: { method: 'POST', path: '/api/mcp/services' },
+    get_mcp_service: { method: 'GET', path: '/api/mcp/services/{serviceId}' },
+    update_mcp_service: { method: 'PUT', path: '/api/mcp/services/{serviceId}' },
+    delete_mcp_service: { method: 'DELETE', path: '/api/mcp/services/{serviceId}' },
+    test_mcp_service: { method: 'POST', path: '/api/mcp/services/{serviceId}/test' },
+    discover_mcp_tools: { method: 'POST', path: '/api/mcp/services/{serviceId}/discover' },
+    list_mcp_tools: { method: 'GET', path: '/api/mcp/services/{serviceId}/tools' },
+    execute_mcp_tool: {
+        method: 'POST',
+        path: '/api/mcp/services/{serviceId}/tools/{toolName}/execute',
+    },
+    list_mcp_vars: { method: 'GET', path: '/api/mcp/services/{serviceId}/vars' },
+    save_mcp_vars: { method: 'PUT', path: '/api/mcp/services/{serviceId}/vars' },
+    // P2：版本 / 运行
+    list_mcp_versions: { method: 'GET', path: '/api/mcp/services/{serviceId}/versions' },
+    create_mcp_version: { method: 'POST', path: '/api/mcp/services/{serviceId}/versions' },
+    rollback_mcp_version: {
+        method: 'POST',
+        path: '/api/mcp/services/{serviceId}/versions/{versionId}/rollback',
+    },
+    delete_mcp_version: { method: 'DELETE', path: '/api/mcp/versions/{versionId}' },
+    start_mcp_service: { method: 'POST', path: '/api/mcp/services/{serviceId}/start' },
+    stop_mcp_service: { method: 'POST', path: '/api/mcp/services/{serviceId}/stop' },
+    get_mcp_service_logs: { method: 'GET', path: '/api/mcp/services/{serviceId}/logs' },
+    // P3：生成器 / 队列
+    generate_mcp_service: { method: 'POST', path: '/api/mcp/generate' },
+    list_mcp_tasks: { method: 'GET', path: '/api/mcp/tasks' },
+    retry_mcp_task: { method: 'POST', path: '/api/mcp/tasks/{taskId}/retry' },
+    delete_mcp_task: { method: 'DELETE', path: '/api/mcp/tasks/{taskId}' },
+
     // ======================== LLM 厂商 / 模型 / 用户偏好 ========================
     // 厂商响应里的 api_key 一律是脱敏占位符 ******；更新时回传该值表示「不修改」
     get_llm_providers: { method: 'GET', path: '/api/llm/providers' },

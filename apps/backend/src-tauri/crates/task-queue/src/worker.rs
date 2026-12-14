@@ -21,7 +21,10 @@ use tokio::task::JoinHandle;
 
 use crate::config::TaskQueueConfig;
 use crate::error::TaskError;
-use crate::job::{ParseTask, QUEUE_PARSE, QUEUE_PARSE_VIDEO, QUEUE_VECTORIZE, VectorizeTask};
+use crate::job::{
+    McpGenerateTask, ParseTask, QUEUE_MCP_GENERATE, QUEUE_PARSE, QUEUE_PARSE_VIDEO, QUEUE_VECTORIZE,
+    VectorizeTask,
+};
 use crate::ticket;
 
 /// 向量化队列每实例 worker 数（embedding 走网络，可并发）
@@ -131,6 +134,9 @@ pub fn spawn_all(
     for index in 0..VECTORIZE_CONCURRENCY {
         handles.push(spawn_vectorize(deps.clone(), &cfg, index, shutdown.clone()));
     }
+
+    // MCP 生成：单并发（模型调用成本高，且失败由用户手动重试）
+    handles.push(spawn_mcp_generate(deps.clone(), &cfg, shutdown.clone()));
 
     tracing::info!(
         parse = cfg.parse_concurrency as u64,
@@ -484,6 +490,225 @@ impl Drop for TempDir {
             );
         }
     }
+}
+
+/// 启动 MCP 生成 worker（单并发）
+fn spawn_mcp_generate(
+    deps: Arc<TaskDeps>,
+    cfg: &TaskQueueConfig,
+    shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    let name = format!("{QUEUE_MCP_GENERATE}-{}-0", cfg.instance_id);
+    let backend = PostgresStorage::new(&deps.pool)
+        .with_config(Config::default().queue(QUEUE_MCP_GENERATE).batch_size(1));
+    let worker = WorkerBuilder::new(name.clone())
+        .backend(backend)
+        .data(deps)
+        .long_running()
+        .enable_tracing()
+        .build(handle_mcp_generate);
+
+    tokio::spawn(async move {
+        let signal = shutdown_signal(shutdown);
+        if let Err(e) = worker.run_until(signal).await {
+            tracing::error!(worker = %name, error = %e, "MCP 生成 worker 异常退出");
+        } else {
+            tracing::info!(worker = %name, "MCP 生成 worker 已优雅退出");
+        }
+    })
+}
+
+/// 生成任务阶段推进（失败只记日志，不影响任务本身）
+async fn mcp_stage(
+    pool: &sqlx::PgPool,
+    tenant: &str,
+    task_id: Option<&str>,
+    stage: &str,
+    percent: i16,
+) {
+    let Some(task_id) = task_id else {
+        return;
+    };
+    if let Err(e) = ticket::mark_stage(pool, tenant, task_id, stage, percent).await {
+        tracing::debug!(error = %e, "更新生成任务阶段失败（忽略）");
+    }
+}
+
+/// MCP 生成任务处理器：调模型 → 三道校验 → OSS 归档 → 启动（可选）
+async fn handle_mcp_generate(
+    task: McpGenerateTask,
+    deps: Data<Arc<TaskDeps>>,
+    worker: WorkerContext,
+) -> Result<(), BoxDynError> {
+    if let Err(e) = task.validate() {
+        tracing::warn!(service = %task.service_name, error = %e, "生成任务参数非法，直接终止");
+        return Err(e.into_box());
+    }
+
+    let tenant = task.tenant.clone();
+    let task_id = task.task_id.clone();
+    let pool = deps.pool.clone();
+    if let Some(id) = task_id.as_deref()
+        && let Err(e) = ticket::mark_running(&pool, &tenant, id, "llm", 10).await
+    {
+        tracing::warn!(error = %e, "更新生成任务票据为 running 失败（忽略）");
+    }
+    tracing::info!(
+        worker = %worker.name(),
+        tenant = %tenant,
+        service = %task.service_name,
+        "开始 MCP 生成任务"
+    );
+
+    match database::with_schema(tenant.clone(), run_mcp_generate(task, pool.clone())).await {
+        Ok(outcome) => {
+            if let Some(id) = task_id.as_deref()
+                && let Err(e) = ticket::mark_done(&pool, &tenant, id).await
+            {
+                tracing::warn!(error = %e, "标记生成任务完成失败（忽略）");
+            }
+            tracing::info!(
+                service_id = outcome.service_id,
+                version_no = outcome.version_no,
+                started = outcome.started,
+                "MCP 生成任务完成"
+            );
+            Ok(())
+        }
+        Err(e) => {
+            if let Some(id) = task_id.as_deref()
+                && let Err(err) = ticket::mark_failed(&pool, &tenant, id, &e.to_string()).await
+            {
+                tracing::warn!(error = %err, "标记生成任务失败状态失败（忽略）");
+            }
+            tracing::warn!(retryable = e.is_retryable(), error = %e, "MCP 生成任务失败");
+            Err(e.into_box())
+        }
+    }
+}
+
+/// 生成结果摘要
+struct McpGenerateOutcome {
+    service_id: i64,
+    version_no: i32,
+    started: bool,
+}
+
+/// 生成主流程（必须在 `database::with_schema` 内执行）
+async fn run_mcp_generate(
+    task: McpGenerateTask,
+    pool: sqlx::PgPool,
+) -> Result<McpGenerateOutcome, TaskError> {
+    use service::mcp_service::{self, McpVersionFileInput, McpVersionInput};
+
+    let tenant = task.tenant.clone();
+    let task_id = task.task_id.clone();
+    let port = task.port;
+
+    // 0) 服务注册（同租户按名字复用；不存在则建 local 服务）
+    let service_id = mcp_service::ensure_generated_service(
+        &task.service_name,
+        &task.display_name,
+        i32::from(port),
+    )
+    .await
+    .map_err(TaskError::Transient)?;
+    if let Some(id) = task_id.as_deref()
+        && let Err(e) = ticket::set_ref(&pool, &tenant, id, service_id).await
+    {
+        tracing::debug!(error = %e, "回写生成任务服务 id 失败（忽略）");
+    }
+
+    // 1) 调模型
+    mcp_stage(&pool, &tenant, task_id.as_deref(), "llm", 25).await;
+    let output = mcp_service::generate_source(
+        &task.service_name,
+        port,
+        &task.requirement,
+        task.model.as_deref(),
+    )
+    .await
+    .map_err(TaskError::Transient)?;
+
+    // 2) 结构 / 依赖校验（失败带错误修复一次）
+    mcp_stage(&pool, &tenant, task_id.as_deref(), "validate", 50).await;
+    let mut files = mcp::validate::parse_generated_files(&output);
+    let mut errors = if files.is_empty() {
+        vec!["模型输出未包含任何 `=== FILE: <path> ===` 段落".to_string()]
+    } else {
+        mcp::validate::validate_all(&files)
+    };
+
+    if !errors.is_empty() {
+        tracing::info!(service = %task.service_name, "生成校验失败，带错误修复一次");
+        let repaired = mcp_service::repair_source(
+            &output,
+            &errors,
+            &task.service_name,
+            port,
+            &task.requirement,
+            task.model.as_deref(),
+        )
+        .await
+        .map_err(TaskError::Transient)?;
+        files = mcp::validate::parse_generated_files(&repaired);
+        errors = if files.is_empty() {
+            vec!["修复后仍未包含任何文件段落".to_string()]
+        } else {
+            mcp::validate::validate_all(&files)
+        };
+    }
+    if !errors.is_empty() {
+        return Err(TaskError::Fatal(format!(
+            "生成结果校验未通过：{}",
+            errors.join("；")
+        )));
+    }
+
+    // 3) OSS 归档（manifest + sha256）
+    mcp_stage(&pool, &tenant, task_id.as_deref(), "archive", 75).await;
+    let summary: String = task.requirement.chars().take(80).collect();
+    let version = mcp_service::create_version_with_source(
+        service_id,
+        McpVersionInput {
+            files: files
+                .iter()
+                .map(|file| McpVersionFileInput {
+                    path: file.path.clone(),
+                    content: file.content.clone(),
+                })
+                .collect(),
+            change_note: Some(format!("生成器：{summary}")),
+        },
+        None,
+        "generated",
+    )
+    .await
+    .map_err(TaskError::Transient)?;
+
+    // 4) 启动（仅在显式开启本机运行时；否则只完成归档）
+    let runtime_local = std::env::var("MCP_RUNTIME_MODE")
+        .map(|mode| mode.trim().eq_ignore_ascii_case("local"))
+        .unwrap_or(false);
+    let mut started = false;
+    if runtime_local {
+        mcp_stage(&pool, &tenant, task_id.as_deref(), "start", 90).await;
+        mcp_service::start_service(service_id)
+            .await
+            .map_err(TaskError::Fatal)?;
+        started = true;
+    } else {
+        tracing::info!(
+            service_id,
+            "MCP_RUNTIME_MODE != local，跳过启动校验（版本已归档）"
+        );
+    }
+
+    Ok(McpGenerateOutcome {
+        service_id,
+        version_no: version.version_no,
+        started,
+    })
 }
 
 #[cfg(test)]

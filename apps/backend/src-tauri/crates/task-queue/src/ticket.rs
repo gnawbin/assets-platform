@@ -39,6 +39,10 @@ pub struct TaskTicket {
     pub queue: String,
     /// 关联资产 id
     pub asset_id: Option<i64>,
+    /// 关联 MCP 服务 id（生成任务用；知识解析任务为 NULL）
+    pub ref_id: Option<i64>,
+    /// 生成任务原始请求（JSON 文本；重试用）
+    pub payload: Option<String>,
     /// 租户 schema
     pub tenant_schema: String,
     /// 状态：pending / running / completed / failed
@@ -77,6 +81,10 @@ pub struct NewTicket<'a> {
     pub queue: &'a str,
     /// 关联资产 id
     pub asset_id: Option<i64>,
+    /// 关联 MCP 服务 id（生成任务用）
+    pub ref_id: Option<i64>,
+    /// 生成任务原始请求（JSON 文本；重试用）
+    pub payload: Option<&'a str>,
     /// 幂等键
     pub dedupe_key: Option<&'a str>,
     /// 调用链追踪 id
@@ -90,8 +98,9 @@ pub async fn open(pool: &PgPool, schema: &str, ticket: &NewTicket<'_>) -> Result
     let schema = sanitize_schema(schema)?;
     let sql = format!(
         "INSERT INTO {schema}.task_ticket \
-         (id, task_type, queue, asset_id, tenant_schema, status, stage, progress, dedupe_key, trace_id, created_by) \
-         VALUES ($1, $2, $3, $4, $5, '{STATUS_PENDING}', 'queued', 0, $6, $7, $8) \
+         (id, task_type, queue, asset_id, ref_id, payload, tenant_schema, status, stage, progress, \
+          dedupe_key, trace_id, created_by) \
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, '{STATUS_PENDING}', 'queued', 0, $8, $9, $10) \
          ON CONFLICT (id) DO NOTHING"
     );
     sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -99,6 +108,8 @@ pub async fn open(pool: &PgPool, schema: &str, ticket: &NewTicket<'_>) -> Result
         .bind(ticket.task_type)
         .bind(ticket.queue)
         .bind(ticket.asset_id)
+        .bind(ticket.ref_id)
+        .bind(ticket.payload)
         .bind(&schema)
         .bind(ticket.dedupe_key)
         .bind(ticket.trace_id)
@@ -204,7 +215,8 @@ pub async fn get(
 ) -> Result<Option<TaskTicket>, TaskError> {
     let schema = sanitize_schema(schema)?;
     let sql = format!(
-        "SELECT id, task_type, queue, asset_id, tenant_schema, status, stage, progress, attempts, \
+        "SELECT id, task_type, queue, asset_id, ref_id, payload::text AS payload, tenant_schema, \
+         status, stage, progress, attempts, \
          error, trace_id, dedupe_key, created_by, created_at, started_at, finished_at, updated_at \
          FROM {schema}.task_ticket WHERE id = $1"
     );
@@ -233,7 +245,8 @@ pub async fn list(
     };
     let limit = clamp_limit(limit);
     let sql = format!(
-        "SELECT id, task_type, queue, asset_id, tenant_schema, status, stage, progress, attempts, \
+        "SELECT id, task_type, queue, asset_id, ref_id, payload::text AS payload, tenant_schema, \
+         status, stage, progress, attempts, \
          error, trace_id, dedupe_key, created_by, created_at, started_at, finished_at, updated_at \
          FROM {schema}.task_ticket \
          WHERE ($1::text IS NULL OR status = $1) \
@@ -245,6 +258,83 @@ pub async fn list(
         .fetch_all(pool)
         .await
         .map_err(|e| TaskError::Transient(format!("查询任务列表失败: {e}")))
+}
+
+/// 按任务类型列出票据（MCP 队列页专用）
+pub async fn list_by_type(
+    pool: &PgPool,
+    schema: &str,
+    task_type: &str,
+    status: Option<&str>,
+    limit: i64,
+) -> Result<Vec<TaskTicket>, TaskError> {
+    let schema = sanitize_schema(schema)?;
+    let task_type = task_type.trim();
+    if task_type.is_empty() {
+        return Err(TaskError::Invalid("任务类型不能为空".to_string()));
+    }
+    let status = match status.map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(raw) => Some(known_status(raw)?),
+    };
+    let limit = clamp_limit(limit);
+    let sql = format!(
+        "SELECT id, task_type, queue, asset_id, ref_id, payload::text AS payload, tenant_schema, \
+         status, stage, progress, attempts, \
+         error, trace_id, dedupe_key, created_by, created_at, started_at, finished_at, updated_at \
+         FROM {schema}.task_ticket \
+         WHERE task_type = $1 AND ($2::text IS NULL OR status = $2) \
+         ORDER BY created_at DESC LIMIT $3"
+    );
+    sqlx::query_as::<_, TaskTicket>(sqlx::AssertSqlSafe(sql))
+        .bind(task_type)
+        .bind(status)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| TaskError::Transient(format!("查询任务列表失败: {e}")))
+}
+
+/// 回写生成任务关联的服务 id（worker 内创建服务后调用）
+pub async fn set_ref(
+    pool: &PgPool,
+    schema: &str,
+    task_id: &str,
+    ref_id: i64,
+) -> Result<(), TaskError> {
+    let schema = sanitize_schema(schema)?;
+    let sql = format!(
+        "UPDATE {schema}.task_ticket SET ref_id = $2, updated_at = NOW() WHERE id = $1"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(task_id)
+        .bind(ref_id)
+        .execute(pool)
+        .await
+        .map_err(|e| TaskError::Transient(format!("回写任务关联服务失败: {e}")))?;
+    Ok(())
+}
+
+/// 删除已结束的票据（`pending` / `running` 拒绝；返回是否删除）
+pub async fn delete_finished(
+    pool: &PgPool,
+    schema: &str,
+    task_id: &str,
+    task_type: &str,
+) -> Result<bool, TaskError> {
+    let schema = sanitize_schema(schema)?;
+    let sql = format!(
+        "DELETE FROM {schema}.task_ticket \
+         WHERE id = $1 AND task_type = $2 AND status IN ('completed', 'failed')"
+    );
+    let affected = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(task_id)
+        .bind(task_type)
+        .execute(pool)
+        .await
+        .map_err(|e| TaskError::Transient(format!("删除任务失败: {e}")))?
+        .rows_affected();
+    Ok(affected > 0)
 }
 
 /// 状态白名单校验（`Status` 是后端契约，不接受前端自定义值）

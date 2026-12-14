@@ -144,6 +144,25 @@ pub const SERVICE_FORBIDDEN_ROUTES: &[(&str, &str)] = &[
     // 开会话 / 关会话都取 `Extension<UserContext>`（审计 user_id）→ 服务身份 403
     ("POST", "/api/ops/desktop/sessions"),
     ("DELETE", "/api/ops/desktop/sessions/{sessionId}"),
+    // MCP 资产治理：注册 / 更新 / 测试 / 发现 / 执行一律要求用户上下文
+    // （服务身份可以读列表，但不能改动外部 MCP 或触发工具调用）
+    ("POST", "/api/mcp/services"),
+    ("PUT", "/api/mcp/services/{serviceId}"),
+    ("DELETE", "/api/mcp/services/{serviceId}"),
+    ("POST", "/api/mcp/services/{serviceId}/test"),
+    ("POST", "/api/mcp/services/{serviceId}/discover"),
+    ("POST", "/api/mcp/services/{serviceId}/tools/{toolName}/execute"),
+    ("PUT", "/api/mcp/services/{serviceId}/vars"),
+    // 版本归档 / 回滚 / 启动 / 停止：改动默认版本或拉起本机进程，服务身份一律禁止
+    ("POST", "/api/mcp/services/{serviceId}/versions"),
+    ("POST", "/api/mcp/services/{serviceId}/versions/{versionId}/rollback"),
+    ("DELETE", "/api/mcp/versions/{versionId}"),
+    ("POST", "/api/mcp/services/{serviceId}/start"),
+    ("POST", "/api/mcp/services/{serviceId}/stop"),
+    // 生成器 / 队列：调模型、重试、删除任务均要求用户上下文
+    ("POST", "/api/mcp/generate"),
+    ("POST", "/api/mcp/tasks/{taskId}/retry"),
+    ("DELETE", "/api/mcp/tasks/{taskId}"),
 ];
 
 
@@ -293,6 +312,60 @@ pub const ROUTE_PERMS: &[(&str, &str, &str)] = &[
     ("POST", "/api/tasks/parse", "knowledge:edit"),
     ("GET", "/api/tasks", "knowledge:list"),
     ("GET", "/api/tasks/{taskId}", "knowledge:list"),
+    // ===== MCP 资产治理（P1）=====
+    // 读写分权：列表 / 详情 / 工具 / 变量读走 list；注册 / 更新 / 删除 / 测试 / 发现 / 执行单独权限点
+    ("GET", "/api/mcp/services", "mcp:service:list"),
+    ("POST", "/api/mcp/services", "mcp:service:create"),
+    ("GET", "/api/mcp/services/{serviceId}", "mcp:service:list"),
+    ("PUT", "/api/mcp/services/{serviceId}", "mcp:service:update"),
+    (
+        "DELETE",
+        "/api/mcp/services/{serviceId}",
+        "mcp:service:delete",
+    ),
+    (
+        "POST",
+        "/api/mcp/services/{serviceId}/test",
+        "mcp:service:test",
+    ),
+    (
+        "POST",
+        "/api/mcp/services/{serviceId}/discover",
+        "mcp:tool:discover",
+    ),
+    ("GET", "/api/mcp/services/{serviceId}/tools", "mcp:tool:list"),
+    (
+        "POST",
+        "/api/mcp/services/{serviceId}/tools/{toolName}/execute",
+        "mcp:tool:execute",
+    ),
+    ("GET", "/api/mcp/services/{serviceId}/vars", "mcp:service:list"),
+    (
+        "PUT",
+        "/api/mcp/services/{serviceId}/vars",
+        "mcp:service:update",
+    ),
+    // ===== MCP 版本 / 本机运行（P2）=====
+    ("GET", "/api/mcp/services/{serviceId}/versions", "mcp:version:list"),
+    (
+        "POST",
+        "/api/mcp/services/{serviceId}/versions",
+        "mcp:version:create",
+    ),
+    (
+        "POST",
+        "/api/mcp/services/{serviceId}/versions/{versionId}/rollback",
+        "mcp:version:rollback",
+    ),
+    ("DELETE", "/api/mcp/versions/{versionId}", "mcp:version:delete"),
+    ("POST", "/api/mcp/services/{serviceId}/start", "mcp:service:start"),
+    ("POST", "/api/mcp/services/{serviceId}/stop", "mcp:service:start"),
+    ("GET", "/api/mcp/services/{serviceId}/logs", "mcp:service:list"),
+    // ===== MCP 生成器 / 队列（P3）=====
+    ("POST", "/api/mcp/generate", "mcp:generate:create"),
+    ("GET", "/api/mcp/tasks", "mcp:task:list"),
+    ("POST", "/api/mcp/tasks/{taskId}/retry", "mcp:task:retry"),
+    ("DELETE", "/api/mcp/tasks/{taskId}", "mcp:task:delete"),
     // ===== LLM 厂商 / 模型 =====
     // 读写统一走 LLM 管理权限点：读 `knowledge:llm:list`（既有），写 `knowledge:llm:edit`（新增）
     ("GET", "/api/llm/providers", "knowledge:llm:list"),

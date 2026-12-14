@@ -30,6 +30,7 @@ import {
   IconBox,
   IconActivity,
   IconFolder,
+  IconPuzzle,
 } from '@tabler/icons-react';
 
 import { getUserMenus, type MenuItem } from '@/services/menuService';
@@ -55,6 +56,8 @@ const ICON_MAP: Record<string, React.ReactNode> = {
   IconActivity: <IconActivity size={18} />,
   // 菜单 65「SFTP 文件」
   IconFolder: <IconFolder size={18} />,
+  // 菜单 8「MCP 治理」
+  IconPuzzle: <IconPuzzle size={18} />,
 };
 
 

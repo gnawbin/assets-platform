@@ -84,6 +84,9 @@ workflow = {path = "crates/workflow"}
 # 异步任务队列（apalis）：大文档解析 / 批量向量化等耗时任务。
 # P0 只交付骨架与 docs/apalis异步任务队列开发文档.md，依赖在 P1 打开。
 task-queue = {path = "crates/task-queue"}
+# MCP 资产治理：协议契约 + JSON-RPC 信封 + 固定规范/静态校验（零 HTTP、零数据库）。
+# 传输与进程托管在 P1/P2 落地，见 docs/MCP资产治理/MCP资产化治理平台设计方案.md
+mcp = {path = "crates/mcp"}
 
 # ---- 序列化 ----
 chrono = {version = "0.4.45", default-features = false, features = ["serde"]}
@@ -144,6 +147,7 @@ tokio = {version = "1.54.1", default-features = false, features = [
   "net",
   "signal",
   "sync",
+  "process",
 ]}
 
 parking_lot = "0.13.0"

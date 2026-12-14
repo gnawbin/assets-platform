@@ -60,10 +60,10 @@ use tokio::task::JoinHandle;
 pub use config::{Mode, TaskQueueConfig};
 pub use error::TaskError;
 pub use job::{
-    CONTRACT_VERSION, DocType, ParseTask, QUEUE_PARSE, QUEUE_PARSE_VIDEO, QUEUE_VECTORIZE,
-    VectorizeTask,
+    CONTRACT_VERSION, DocType, McpGenerateTask, ParseTask, QUEUE_MCP_GENERATE, QUEUE_PARSE,
+    QUEUE_PARSE_VIDEO, QUEUE_VECTORIZE, VectorizeTask,
 };
-pub use producer::{push_parse, push_vectorize, setup};
+pub use producer::{push_mcp_generate, push_parse, push_vectorize, setup};
 pub use ticket::{NewTicket, TaskTicket};
 pub use worker::{LoggingSink, ParseResultSink, TaskDeps, spawn_all};
 

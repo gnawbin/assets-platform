@@ -12,6 +12,8 @@ pub mod llm_gateway_service;
 // LLM 调用计量（沙箱内 Agent 经内部端点调用模型网关）
 pub mod llm_call_record;
 pub mod llm_provider_service;
+// MCP 资产治理：服务注册 / 变量 / 测试 / 发现 / 执行审计（P1）
+pub mod mcp_service;
 pub mod numbering_service;
 pub mod oauth_service;
 pub mod ops_service;

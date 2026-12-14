@@ -4430,3 +4430,126 @@ WHERE m.id IN (240, 241, 242, 243)
         AND (rm.deleted IS NULL OR rm.deleted = 0)
   );
 
+
+-- ==============================
+-- 13. MCP 资产治理模块菜单（目录 + 菜单 + 按钮）
+-- 说明：P0 只落种子，页面在 P1 落地；因此页面行 visible=false（P1 改 true）。
+--       按钮行的 command_name / http_method / http_path 必须与
+--       docs/MCP资产治理/MCP资产化治理平台设计方案.md §6 逐字一致，
+--       否则 authz 启动自检会把它们算成「code-only 路由」。
+-- ==============================
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 8, 'MCP 治理', NULL, NULL, NULL, 'IconPuzzle', 8, true, NULL, 1, false, NULL, NULL, NULL, 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 8);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 70, 'MCP 服务', 8, '/mcp', '/mcp/page', 'IconPuzzle', 1, false, 'mcp:service:list', 2, false, 'list_mcp_services', 'GET', '/api/mcp/services', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 70);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 71, 'MCP 队列', 8, '/mcp/queue', '/mcp/queue/page', 'IconListCheck', 2, false, 'mcp:task:list', 2, false, 'list_mcp_tasks', 'GET', '/api/mcp/tasks', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 71);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 310, '新增服务', 70, NULL, NULL, NULL, 1, true, 'mcp:service:create', 3, true, 'create_mcp_service', 'POST', '/api/mcp/services', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 310);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 311, '编辑服务', 70, NULL, NULL, NULL, 2, true, 'mcp:service:update', 3, true, 'update_mcp_service', 'PUT', '/api/mcp/services/{serviceId}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 311);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 312, '删除服务', 70, NULL, NULL, NULL, 3, true, 'mcp:service:delete', 3, true, 'delete_mcp_service', 'DELETE', '/api/mcp/services/{serviceId}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 312);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 313, '测试连接', 70, NULL, NULL, NULL, 4, true, 'mcp:service:test', 3, true, 'test_mcp_service', 'POST', '/api/mcp/services/{serviceId}/test', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 313);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 314, '发现工具', 70, NULL, NULL, NULL, 5, true, 'mcp:tool:discover', 3, true, 'discover_mcp_tools', 'POST', '/api/mcp/services/{serviceId}/discover', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 314);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 315, '启动服务', 70, NULL, NULL, NULL, 6, true, 'mcp:service:start', 3, true, 'start_mcp_service', 'POST', '/api/mcp/services/{serviceId}/start', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 315);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 316, '停止服务', 70, NULL, NULL, NULL, 7, true, 'mcp:service:start', 3, true, 'stop_mcp_service', 'POST', '/api/mcp/services/{serviceId}/stop', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 316);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 317, '查看启动日志', 70, NULL, NULL, NULL, 8, true, 'mcp:service:list', 3, true, 'get_mcp_service_logs', 'GET', '/api/mcp/services/{serviceId}/logs', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 317);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 318, '保存变量', 70, NULL, NULL, NULL, 9, true, 'mcp:service:update', 3, true, 'save_mcp_vars', 'PUT', '/api/mcp/services/{serviceId}/vars', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 318);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 319, '执行工具', 70, NULL, NULL, NULL, 10, true, 'mcp:tool:execute', 3, true, 'execute_mcp_tool', 'POST', '/api/mcp/services/{serviceId}/tools/{toolName}/execute', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 319);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 320, '生成服务', 70, NULL, NULL, NULL, 11, true, 'mcp:generate:create', 3, true, 'generate_mcp_service', 'POST', '/api/mcp/generate', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 320);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 321, '回滚版本', 70, NULL, NULL, NULL, 12, true, 'mcp:version:rollback', 3, true, 'rollback_mcp_version', 'POST', '/api/mcp/services/{serviceId}/versions/{versionId}/rollback', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 321);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 322, '删除版本', 70, NULL, NULL, NULL, 13, true, 'mcp:version:delete', 3, true, 'delete_mcp_version', 'DELETE', '/api/mcp/versions/{versionId}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 322);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 323, '重试任务', 71, NULL, NULL, NULL, 1, true, 'mcp:task:retry', 3, true, 'retry_mcp_task', 'POST', '/api/mcp/tasks/{taskId}/retry', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 323);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 324, '删除任务', 71, NULL, NULL, NULL, 2, true, 'mcp:task:delete', 3, true, 'delete_mcp_task', 'DELETE', '/api/mcp/tasks/{taskId}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 324);
+
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 325, '归档版本', 70, NULL, NULL, NULL, 14, true, 'mcp:version:create', 3, true, 'create_mcp_version', 'POST', '/api/mcp/services/{serviceId}/versions', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 325);
+
+-- ==============================
+-- MCP 治理菜单分配给「所有已有角色」（幂等）
+-- 与任务中心的授权段同款：新菜单默认不属于任何角色，这里一次性补齐。
+-- 真正的操作权限仍由 perms（mcp:*）+ authz 中间件控制。
+-- ==============================
+INSERT INTO public.sys_role_menu (id, role_id, menu_id, created_by, created_at, deleted)
+SELECT (
+        SELECT COALESCE(MAX(id), 1000)
+        FROM public.sys_role_menu
+    ) + row_number() OVER (ORDER BY r.id, m.id),
+    r.id, m.id, 1, NOW(), 0
+FROM public.sys_role r
+CROSS JOIN public.sys_menu m
+WHERE m.id IN (8, 70, 71, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325)
+  AND NOT EXISTS (
+      SELECT 1
+      FROM public.sys_role_menu rm
+      WHERE rm.role_id = r.id
+        AND rm.menu_id = m.id
+        AND (rm.deleted IS NULL OR rm.deleted = 0)
+  );
+
+
+
+-- ==============================
+-- P1：MCP 服务页已落地，打开菜单入口（幂等）
+-- 说明：P0 种子里页面行 visible=false；P1 页面（/mcp）上线后在这里翻真。
+--       菜单 71「MCP 队列」随 P3 队列页一并打开。
+-- ==============================
+UPDATE public.sys_menu
+SET visible = true, updated_at = NOW()
+WHERE id = 70 AND visible = false;
+
+-- P3：MCP 队列页已落地，打开入口（幂等）
+UPDATE public.sys_menu
+SET visible = true, updated_at = NOW()
+WHERE id = 71 AND visible = false;
+

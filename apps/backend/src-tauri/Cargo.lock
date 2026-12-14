@@ -7819,6 +7819,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcp"
+version = "0.1.0"
+dependencies = [
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "utils",
+]
+
+[[package]]
 name = "md-5"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11655,6 +11667,7 @@ dependencies = [
  "llm",
  "llm-anthropic",
  "llm-openai",
+ "mcp",
  "ops",
  "ops-exec",
  "parser",
@@ -11668,6 +11681,7 @@ dependencies = [
  "sandbox-openshell",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "sqlx",
  "storage",
  "tokio",
@@ -12734,6 +12748,7 @@ dependencies = [
  "apalis-postgres",
  "cron",
  "database",
+ "mcp",
  "parser",
  "serde",
  "serde_json",

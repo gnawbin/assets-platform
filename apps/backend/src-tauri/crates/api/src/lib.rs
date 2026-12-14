@@ -15,6 +15,8 @@ pub mod department_routes;
 pub mod health;
 pub mod knowledge_routes;
 pub mod knowledge_asset_routes;
+// MCP 资产治理（P1）：注册 / 测试 / 发现 / 执行 / 变量
+pub mod mcp_routes;
 pub mod task_routes;
 pub mod task_sink;
 pub mod llm_routes;
@@ -681,6 +683,74 @@ fn create_router(pool: sqlx::PgPool) -> Router {
         .route("/api/tasks/parse", post(task_routes::push_parse))
         .route("/api/tasks", get(task_routes::list_tasks))
         .route("/api/tasks/{taskId}", get(task_routes::get_task_status))
+        // MCP 资产治理（P1）：远程 MCP 注册 / 测试 / 发现 / 执行 / 变量
+        // 注：`{serviceId}` / `{toolName}` 与前端命令参数名逐字一致
+        .route(
+            "/api/mcp/services",
+            get(mcp_routes::list_services).post(mcp_routes::create_service),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}",
+            get(mcp_routes::get_service)
+                .put(mcp_routes::update_service)
+                .delete(mcp_routes::delete_service),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}/test",
+            post(mcp_routes::test_service),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}/discover",
+            post(mcp_routes::discover_service),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}/tools",
+            get(mcp_routes::list_tools),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}/tools/{toolName}/execute",
+            post(mcp_routes::execute_tool),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}/vars",
+            get(mcp_routes::list_vars).put(mcp_routes::save_vars),
+        )
+        // MCP 版本 / 本机运行（P2）
+        .route(
+            "/api/mcp/services/{serviceId}/versions",
+            get(mcp_routes::list_versions).post(mcp_routes::create_version),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}/versions/{versionId}/rollback",
+            post(mcp_routes::rollback_version),
+        )
+        .route(
+            "/api/mcp/versions/{versionId}",
+            delete(mcp_routes::delete_version),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}/start",
+            post(mcp_routes::start_service),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}/stop",
+            post(mcp_routes::stop_service),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}/logs",
+            get(mcp_routes::get_logs),
+        )
+        // MCP 生成器 / 队列（P3）
+        .route("/api/mcp/generate", post(mcp_routes::generate_mcp_service))
+        .route("/api/mcp/tasks", get(mcp_routes::list_mcp_tasks))
+        .route(
+            "/api/mcp/tasks/{taskId}/retry",
+            post(mcp_routes::retry_mcp_task),
+        )
+        .route(
+            "/api/mcp/tasks/{taskId}",
+            delete(mcp_routes::delete_mcp_task),
+        )
         // LLM 厂商 / 模型 / 用户偏好
         // 注：`fetch-models` 的占位符用 `{providerId}`（命令参数名），
         // 其余路径占位符 `{id}` 对应命令的 `id`，前端 extractParams 才能剥离。
