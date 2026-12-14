@@ -514,9 +514,9 @@ pub struct AssetRepairInput {
     pub asset_id: i64,
     pub fault_desc: String,
     pub repair_desc: Option<String>,
-    #[serde(deserialize_with = "database::models::opt_i64_from_string")]
+    #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub repair_user_id: Option<i64>,
-    #[serde(deserialize_with = "database::models::opt_i64_from_string")]
+    #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub repair_dept_id: Option<i64>,
     pub repair_file_url: Option<String>,
     pub repair_type: Option<i8>,
@@ -534,9 +534,9 @@ pub struct AssetRepairUpdateInput {
     pub asset_id: i64,
     pub fault_desc: String,
     pub repair_desc: Option<String>,
-    #[serde(deserialize_with = "database::models::opt_i64_from_string")]
+    #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub repair_user_id: Option<i64>,
-    #[serde(deserialize_with = "database::models::opt_i64_from_string")]
+    #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub repair_dept_id: Option<i64>,
     pub repair_file_url: Option<String>,
     pub repair_type: Option<i8>,
@@ -699,7 +699,7 @@ pub struct AssetScrapInput {
     pub reason: String,
     pub scrap_date: String,
     pub status: Option<i8>,
-    #[serde(deserialize_with = "database::models::opt_i64_from_string")]
+    #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub handle_user: Option<i64>,
 }
 
@@ -710,7 +710,7 @@ pub struct AssetScrapUpdateInput {
     pub reason: String,
     pub scrap_date: String,
     pub status: Option<i8>,
-    #[serde(deserialize_with = "database::models::opt_i64_from_string")]
+    #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub handle_user: Option<i64>,
 }
 

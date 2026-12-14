@@ -17,18 +17,68 @@ pub struct CompiledBpmn {
 pub struct BpmnCompiler;
 
 impl BpmnCompiler {
-    /// 解析 BPMN XML，并用前端 IR 修正引擎不识别的 `implementation` 标记。
-    pub fn compile(xml: &str, ir: &WorkflowDefinition) -> Result<CompiledBpmn, String> {
+    /// 编译：**BPMN XML 是唯一真源**（决策 D2）。
+    ///
+    /// 只做三件事：方言守卫 → 解析 → XML 指纹。
+    /// 缺 `assets:EngineConfig` 的历史流程请用 [`BpmnCompiler::compile_with_ir`]。
+    pub fn compile(xml: &str) -> Result<CompiledBpmn, String> {
+        Self::compile_inner(xml, None)
+    }
+
+    /// 兼容层：IR 参与覆盖 topic / assignee / 审批拒绝分支。
+    ///
+    /// 前端目前仍与 XML 双写（`definition` + `bpmn_xml`），执行链路暂时走这个入口；
+    /// 等 UI 把 topic 等扩展全部写进 XML（`data-topic`）后即可切到 [`BpmnCompiler::compile`]。
+    pub fn compile_with_ir(xml: &str, ir: &WorkflowDefinition) -> Result<CompiledBpmn, String> {
+        Self::compile_inner(xml, Some(ir))
+    }
+
+    fn compile_inner(xml: &str, ir: Option<&WorkflowDefinition>) -> Result<CompiledBpmn, String> {
         if xml.trim().is_empty() {
             return Err("BPMN XML 为空，无法部署".to_string());
+        }
+        // D6 守卫：zeebe 方言不能直接交给 bpmninja——bpmn-parser 不认 `zeebe:*`，
+        // 会把 topic 退化成节点 id、审批人退化成 unassigned（parser.rs:166-178），
+        // 属于「不报错但跑错」的情况，因此必须在解析前显式拒绝。
+        if is_zeebe_dialect(xml) {
+            return Err(
+                "该流程使用 Camunda 8（zeebe）方言，bpmninja 无法直接执行：请先在编辑器中转换为平台方言（导入时会自动转换），或开启 camunda8 适配器。"
+                    .to_string(),
+            );
         }
 
         let mut definition =
             bpmn_parser::parse_bpmn_xml(xml).map_err(|e| format!("BPMN 解析失败: {e}"))?;
 
-        let nodes: HashMap<&str, &crate::types::WorkflowNode> =
-            ir.nodes.iter().map(|node| (node.id.as_str(), node)).collect();
-        let mut reject_branches: Vec<(String, String)> = Vec::new();
+        if let Some(ir) = ir {
+            apply_ir_overrides(&mut definition, ir)?;
+        }
+
+        let hash = definition_hash(xml);
+        Ok(CompiledBpmn { definition, hash })
+    }
+
+    /// 仅计算指纹（XML-only，`v2:` 算法），用于判断是否需要重新部署。
+    ///
+    /// `ir` 参数保留是为了兼容旧调用点，**不参与计算**（D2：IR 不是真源）。
+    pub fn hash(xml: &str, _ir: &WorkflowDefinition) -> String {
+        definition_hash(xml)
+    }
+}
+
+/// zeebe 方言嗅探（规则与前端 `detectDialect` 一致）
+fn is_zeebe_dialect(xml: &str) -> bool {
+    xml.contains("xmlns:zeebe") || xml.contains("<zeebe:")
+}
+
+/// 把 IR 覆盖到解析结果上（兼容层，见 [`BpmnCompiler::compile_with_ir`]）。
+fn apply_ir_overrides(
+    definition: &mut ProcessDefinition,
+    ir: &WorkflowDefinition,
+) -> Result<(), String> {
+    let nodes: HashMap<&str, &crate::types::WorkflowNode> =
+        ir.nodes.iter().map(|node| (node.id.as_str(), node)).collect();
+    let mut reject_branches: Vec<(String, String)> = Vec::new();
 
         for (node_id, element) in definition.nodes.iter_mut() {
             let Some(node) = nodes.get(node_id.as_str()) else {
@@ -90,17 +140,10 @@ impl BpmnCompiler {
         }
 
         for (node_id, approval_variable) in reject_branches {
-            expand_reject_branch(&mut definition, &node_id, &approval_variable)?;
+            expand_reject_branch(definition, &node_id, &approval_variable)?;
         }
 
-        let hash = definition_hash(xml, ir);
-        Ok(CompiledBpmn { definition, hash })
-    }
-
-    /// 仅计算指纹，用于判断是否需要重新部署。
-    pub fn hash(xml: &str, ir: &WorkflowDefinition) -> String {
-        definition_hash(xml, ir)
-    }
+        Ok(())
 }
 
 /// 为审批节点增加「通过继续 / 拒绝终止」分支。
@@ -182,27 +225,17 @@ fn strip_condition_wrapper(raw: &str) -> &str {
     }
 }
 
-/// FNV-1a 64 位指纹。只用于变更检测，不用于安全签名。
-fn definition_hash(xml: &str, ir: &WorkflowDefinition) -> String {
+/// FNV-1a 64 位指纹（`v2:` 算法：只算 BPMN XML，不掺 IR）。
+///
+/// 只用于变更检测，不用于安全签名。`v2:` 前缀让日志能一眼区分
+/// 「算法版本变了」与「流程真的改了」——切换算法会让存量指纹一次性失配，
+/// 属于预期行为（首次执行会全量重部署一次，见文档 §5.3）。
+fn definition_hash(xml: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut write = |bytes: &[u8]| {
-        for byte in bytes {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    };
-
-    write(xml.as_bytes());
-    for node in &ir.nodes {
-        write(node.id.as_bytes());
-        write(node.node_type.as_bytes());
-        write(node.config.to_string().as_bytes());
-    }
-    for edge in &ir.edges {
-        write(edge.source.as_bytes());
-        write(edge.target.as_bytes());
-        write(edge.label.as_deref().unwrap_or("").as_bytes());
+    for byte in xml.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
 
-    format!("{hash:016x}")
+    format!("v2:{hash:016x}")
 }

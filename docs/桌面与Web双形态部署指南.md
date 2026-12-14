@@ -310,15 +310,21 @@ API_PORT=3001 \
 
 | 变量 | 缺省 | 说明 |
 | --- | --- | --- |
-| `NEXT_PUBLIC_OTEL_ENABLED` | 开发 `true` / 生产 `false` | 是否上报。多环境复用同一份产物时请改用下面的运行期注入 |
+| `NEXT_PUBLIC_OTEL_ENABLED` | 代码默认开发 `true` / 生产 `false`；**`apps/web/.env.development` 显式设为 `false`** | 是否上报。多环境复用同一份产物时请改用下面的运行期注入 |
 | `NEXT_PUBLIC_OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` | OTLP/HTTP 端点，**不带** `/v1/traces` 后缀（末尾 `/` 会自动去掉） |
 | `NEXT_PUBLIC_OTEL_SERVICE_NAME` | `assets-platform-web` | 写入 `service.name`，与后端 `assets-platform` 区分 |
 | `NEXT_PUBLIC_OTEL_DEBUG` | `false` | 打印 OTel SDK 诊断日志（DEBUG 级），排查导出失败时临时开启 |
 | `NEXT_PUBLIC_APP_VERSION` | `unknown` | 写入 `service.version` |
 
 示例文件：`apps/web/.env.example`（复制为 `.env.local`）、`apps/web/.env.development`
-（`next dev` 自动加载，显式打开开关）。生产构建默认关闭，避免没部署 collector 时每页刷失败请求；
-本地没有起 collector 时把 `apps/web/.env.development` 里的 `NEXT_PUBLIC_OTEL_ENABLED` 改成 `false` 即可。
+（`next dev` 自动加载，**默认 `NEXT_PUBLIC_OTEL_ENABLED=false`**）。生产构建默认关闭，
+开发也默认关闭：没起 collector 时浏览器每 5s（trace / log）/ 60s（metric）都会 POST
+失败，控制台周期出现 `Fetch request encountered a network error`
+（`@opentelemetry/core` 的 `loggingErrorHandler` → `diag.error` 输出）。
+需要看链路时先 `docker compose up -d otel-collector`，再把 `.env.development` 里的
+`NEXT_PUBLIC_OTEL_ENABLED` 改成 `true` 并重启 dev server。
+即使误开：非 debug 模式也会用 `createQuietDiagLogger` 去重，只打印一条
+`[OTel][error] …（collector 是否已启动？端点 …）`，不会刷屏。
 
 **运行期注入（推荐生产）**：在 `index.html` 的 `<head>` 里内联一段脚本，静态产物即可跨环境复用：
 
@@ -375,16 +381,19 @@ pnpm dev:backend     # 窗口正常打开、登录、资产列表、上传、切
 前端 OTel 上报（改过 `utils/telemetry.ts` 或 collector 配置后跑）：
 
 ```bash
-# 1) 起 collector（无 Docker 时跳过，前端会静默失败：诊断日志为 ERROR 级）
+# 1) 起 collector（前端默认关闭上报；没起 collector 时不要开启，否则每 5s 刷失败请求）
 docker compose up -d otel-collector
-# 2) 起前端（apps/web/.env.development 已把 NEXT_PUBLIC_OTEL_ENABLED 设为 true）
+# 2) 打开开关：apps/web/.env.development 里 NEXT_PUBLIC_OTEL_ENABLED=true（改完重启 dev server）
 pnpm dev:web
 # 3) 浏览器打开 http://localhost:1480，Console 应出现：
 #    [OTel] 初始化 OpenTelemetry，端点: http://localhost:4318
 #    [OTel] OpenTelemetry 初始化完成
 # 4) Network 里 /v1/traces、/v1/logs 回 200；collector 日志出现 resourceSpans
 docker compose logs -f otel-collector
-# 5) 反例：把 NEXT_PUBLIC_OTEL_ENABLED=false 后重启，Console 只打印「已禁用」且无上报请求
+# 5) 反例 A：NEXT_PUBLIC_OTEL_ENABLED=false（仓库默认），Console 只有「已禁用」且无上报请求
+# 6) 反例 B：开着开关但停掉 collector（docker compose stop otel-collector），
+#    Console 只应出现一条 `[OTel][error] …（collector 是否已启动？端点 http://localhost:4318）`，
+#    不再出现周期性 `Fetch request encountered a network error` JSON
 ```
 
 ---

@@ -45,12 +45,14 @@ pub struct HardwareAssetView {
     pub expire_date: Option<String>,
     pub description: Option<String>,
     #[serde(
+        default,
         serialize_with = "database::models::opt_i64_to_string",
         deserialize_with = "database::models::opt_i64_from_string"
     )]
     pub created_by: Option<i64>,
     pub created_at: Option<String>,
     #[serde(
+        default,
         serialize_with = "database::models::opt_i64_to_string",
         deserialize_with = "database::models::opt_i64_from_string"
     )]
@@ -59,6 +61,7 @@ pub struct HardwareAssetView {
     pub deleted: Option<i16>,
     // hard_assets 扩展字段
     #[serde(
+        default,
         serialize_with = "database::models::opt_i64_to_string",
         deserialize_with = "database::models::opt_i64_from_string"
     )]
@@ -115,12 +118,14 @@ pub struct IntangibleAssetView {
     pub expire_date: Option<String>,
     pub description: Option<String>,
     #[serde(
+        default,
         serialize_with = "database::models::opt_i64_to_string",
         deserialize_with = "database::models::opt_i64_from_string"
     )]
     pub created_by: Option<i64>,
     pub created_at: Option<String>,
     #[serde(
+        default,
         serialize_with = "database::models::opt_i64_to_string",
         deserialize_with = "database::models::opt_i64_from_string"
     )]
@@ -129,11 +134,12 @@ pub struct IntangibleAssetView {
     pub deleted: Option<i16>,
     // intangible_assets 扩展字段
     #[serde(
+        default,
         serialize_with = "database::models::opt_i64_to_string",
         deserialize_with = "database::models::opt_i64_from_string"
     )]
     pub intangible_id: Option<i64>,
-    pub intangible_type: Option<String>,
+   
     pub register_no: Option<String>,
     pub register_owner: Option<String>,
     pub register_date: Option<String>,
@@ -212,7 +218,7 @@ pub struct IntangibleAssetInput {
     pub expire_date: Option<String>,
     pub description: Option<String>,
     // intangible_assets 扩展字段
-    pub intangible_type: Option<String>,
+    
     pub register_no: Option<String>,
     pub register_owner: Option<String>,
     pub register_date: Option<String>,
@@ -234,6 +240,25 @@ pub struct IntangibleAssetInput {
 
 // ======================== 辅助函数：从行映射到 HardwareAssetView ========================
 
+/// 解码可空的 `NUMERIC` 货币/比率列。
+///
+/// sqlx 对 `Option<f64>` 只认 `FLOAT8`，而建表用的是 `NUMERIC(12,2)`：
+/// 若 SELECT 里漏了 `::float8`，`row.get()` 会 panic，panic 发生在 hyper 的连接任务里，
+/// 结果是连接被直接掐断（客户端看到 `curl: (52) Empty reply from server`）而不是 500。
+/// 这里统一走 `try_get` + 告警降级为 `None`，保证单列类型漂移不会拖垮整个接口。
+fn get_opt_f64(row: &sqlx::postgres::PgRow, column: &str) -> Option<f64> {
+    match row.try_get::<Option<f64>, _>(column) {
+        Ok(value) => value,
+        Err(err) => {
+            warn!(
+                "列 {} 解码为 f64 失败（NUMERIC 列需在 SQL 中 ::float8 投影）: {}",
+                column, err
+            );
+            None
+        }
+    }
+}
+
 fn row_to_hardware_view(row: &sqlx::postgres::PgRow) -> HardwareAssetView {
     HardwareAssetView {
         id: row.get("id"),
@@ -247,7 +272,7 @@ fn row_to_hardware_view(row: &sqlx::postgres::PgRow) -> HardwareAssetView {
         user_ids: row.get("user_ids"),
         status: row.get("status"),
         purchase_date: row.get("purchase_date"),
-        purchase_price: row.get("purchase_price"),
+        purchase_price: get_opt_f64(row, "purchase_price"),
         quantity: row.get("quantity"),
         used_quantity: row.get("used_quantity"),
         expire_date: row.get("expire_date"),
@@ -283,7 +308,7 @@ fn row_to_intangible_view(row: &sqlx::postgres::PgRow) -> IntangibleAssetView {
         user_ids: row.get("user_ids"),
         status: row.get("status"),
         purchase_date: row.get("purchase_date"),
-        purchase_price: row.get("purchase_price"),
+        purchase_price: get_opt_f64(row, "purchase_price"),
         quantity: row.get("quantity"),
         used_quantity: row.get("used_quantity"),
         expire_date: row.get("expire_date"),
@@ -294,7 +319,7 @@ fn row_to_intangible_view(row: &sqlx::postgres::PgRow) -> IntangibleAssetView {
         updated_at: row.get("updated_at"),
         deleted: row.get("deleted"),
         intangible_id: row.get("intangible_id"),
-        intangible_type: row.get("intangible_type"),
+      
         register_no: row.get("register_no"),
         register_owner: row.get("register_owner"),
         register_date: row.get("register_date"),
@@ -310,8 +335,8 @@ fn row_to_intangible_view(row: &sqlx::postgres::PgRow) -> IntangibleAssetView {
         download_link: row.get("download_link"),
         amortization_method: row.get("amortization_method"),
         useful_life: row.get("useful_life"),
-        amortization_amount: row.get("amortization_amount"),
-        residual_rate: row.get("residual_rate"),
+        amortization_amount: get_opt_f64(row, "amortization_amount"),
+        residual_rate: get_opt_f64(row, "residual_rate"),
     }
 }
 
@@ -323,7 +348,7 @@ fn hardware_select_sql(prefix: &str) -> String {
 SELECT
     a.id, a.asset_no, a.asset_type, a.category_id, a.asset_name,
     a.manufacturer, a.model, a.department_ids, a.user_ids, a.status,
-    a.purchase_date::text as purchase_date, a.purchase_price, a.quantity, a.used_quantity,
+    a.purchase_date::text as purchase_date, a.purchase_price::float8 as purchase_price, a.quantity, a.used_quantity,
     a.expire_date::text as expire_date, a.description,
     a.created_by, a.created_at::text as created_at, a.updated_by, a.updated_at::text as updated_at, a.deleted,
     h.id as hard_id, h.sn, h.mac_address, h.location, h.hardware_config,
@@ -622,15 +647,16 @@ fn intangible_select_sql(prefix: &str) -> String {
 SELECT
     a.id, a.asset_no, a.asset_type, a.category_id, a.asset_name,
     a.manufacturer, a.model, a.department_ids, a.user_ids, a.status,
-    a.purchase_date::text as purchase_date, a.purchase_price, a.quantity, a.used_quantity,
+    a.purchase_date::text as purchase_date, a.purchase_price::float8 as purchase_price, a.quantity, a.used_quantity,
     a.expire_date::text as expire_date, a.description,
     a.created_by, a.created_at::text as created_at, a.updated_by, a.updated_at::text as updated_at, a.deleted,
-    i.id as intangible_id, i.intangible_type, i.register_no, i.register_owner,
+    i.id as intangible_id,  i.register_no, i.register_owner,
     i.register_date::text as register_date, i.valid_start_date::text as valid_start_date,
     i.valid_end_date::text as valid_end_date, i.right_status,
     i.license_key, i.license_type, i.authorized_scope,
     i.bind_type, i.bind_info, i.version, i.download_link,
-    i.amortization_method, i.useful_life, i.amortization_amount, i.residual_rate
+    i.amortization_method, i.useful_life,
+    i.amortization_amount::float8 as amortization_amount, i.residual_rate::float8 as residual_rate
 FROM {}assets a
 LEFT JOIN {}intangible_assets i ON i.asset_id = a.id AND (i.deleted IS NULL OR i.deleted = 0)
 WHERE a.asset_type = 'intangible' AND (a.deleted IS NULL OR a.deleted = 0)
@@ -715,25 +741,25 @@ pub async fn insert_intangible_asset(
     let sql = format!(
         r#"
         INSERT INTO {}intangible_assets (
-            id, asset_id, intangible_type, register_no, register_owner, register_date,
+            id, asset_id, register_no, register_owner, register_date,
             valid_start_date, valid_end_date, right_status,
             license_key, license_type, authorized_scope,
             bind_type, bind_info, version, download_link,
             amortization_method, useful_life, amortization_amount, residual_rate,
             created_by, created_at, updated_by, updated_at, deleted)
-        VALUES ($1, $2, $3, $4, $5, $6::timestamp,
-            $7::timestamp, $8::timestamp, $9,
-            $10, $11, $12,
-            $13, $14, $15, $16,
-            $17, $18, $19, $20,
-            $21, NOW(), $21, NOW(), 0)
+        VALUES ($1, $2, $3, $4, $5::timestamp,
+            $6::timestamp, $7::timestamp, $8,
+            $9, $10, $11,
+            $12, $13, $14, $15,
+            $16, $17, $18, $19,
+            $20, NOW(), $20, NOW(), 0)
         "#,
         prefix
     );
     sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(intangible_id)
         .bind(asset_id)
-        .bind(&input.intangible_type)
+       
         .bind(&input.register_no)
         .bind(&input.register_owner)
         .bind(&input.register_date)
@@ -847,22 +873,22 @@ pub async fn update_intangible_asset(
         let sql = format!(
             r#"
             UPDATE {}intangible_assets SET
-                intangible_type = $2, register_no = $3, register_owner = $4,
-                register_date = $5::timestamp, valid_start_date = $6::timestamp,
-                valid_end_date = $7::timestamp, right_status = $8,
-                license_key = $9, license_type = $10, authorized_scope = $11,
-                bind_type = $12, bind_info = $13,
-                version = $14, download_link = $15,
-                amortization_method = $16, useful_life = $17,
-                amortization_amount = $18, residual_rate = $19,
-                updated_by = $20, updated_at = NOW()
+                register_no = $2, register_owner = $3,
+                register_date = $4::timestamp, valid_start_date = $5::timestamp,
+                valid_end_date = $6::timestamp, right_status = $7,
+                license_key = $8, license_type = $9, authorized_scope = $10,
+                bind_type = $11, bind_info = $12,
+                version = $13, download_link = $14,
+                amortization_method = $15, useful_life = $16,
+                amortization_amount = $17, residual_rate = $18,
+                updated_by = $19, updated_at = NOW()
             WHERE id = $1
             "#,
             prefix
         );
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(intangible_id)
-            .bind(&input.intangible_type)
+          
             .bind(&input.register_no)
             .bind(&input.register_owner)
             .bind(&input.register_date)
@@ -889,25 +915,24 @@ pub async fn update_intangible_asset(
         let sql = format!(
             r#"
             INSERT INTO {}intangible_assets (
-                id, asset_id, intangible_type, register_no, register_owner, register_date,
+                id, asset_id,  register_no, register_owner, register_date,
                 valid_start_date, valid_end_date, right_status,
                 license_key, license_type, authorized_scope,
                 bind_type, bind_info, version, download_link,
                 amortization_method, useful_life, amortization_amount, residual_rate,
                 created_by, created_at, updated_by, updated_at, deleted)
-            VALUES ($1, $2, $3, $4, $5, $6::timestamp,
-                $7::timestamp, $8::timestamp, $9,
-                $10, $11, $12,
-                $13, $14, $15, $16,
-                $17, $18, $19, $20,
-                $21, NOW(), $21, NOW(), 0)
+            VALUES ($1, $2, $3, $4, $5::timestamp,
+                $6::timestamp, $7::timestamp, $8,
+                $9, $10, $11,
+                $12, $13, $14, $15,
+                $16, $17, $18, $19,
+                $20, NOW(), $20, NOW(), 0)
             "#,
             prefix
         );
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(new_intangible_id)
             .bind(id)
-            .bind(&input.intangible_type)
             .bind(&input.register_no)
             .bind(&input.register_owner)
             .bind(&input.register_date)
@@ -960,4 +985,197 @@ pub async fn delete_intangible_asset(id: i64) -> Result<(), String> {
 
     info!("删除无形资产成功: id={}", id);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 解析 SELECT 投影出的列名：忽略表别名前缀、`::type` 转换，优先取 `as` 别名。
+    ///
+    /// `a.purchase_price::float8 as purchase_price` -> `purchase_price`
+    /// `a.purchase_date::text as purchase_date`      -> `purchase_date`
+    /// `h.id as hard_id`                             -> `hard_id`
+    /// `a.asset_no`                                  -> `asset_no`
+    fn projected_columns(sql: &str) -> Vec<String> {
+        let select_part = match sql.split_once("FROM") {
+            Some((head, _)) => head,
+            None => sql,
+        };
+        let projection = match select_part.split_once("SELECT") {
+            Some((_, tail)) => tail,
+            None => select_part,
+        };
+        projection
+            .split(',')
+            .map(|item| item.trim())
+            .filter(|item| !item.is_empty())
+            .map(|item| {
+                let without_cast = match item.rsplit_once(" as ") {
+                    Some((_, alias)) => alias.trim(),
+                    None => item.rsplit('.').next().unwrap_or(item).trim(),
+                };
+                without_cast
+                    .split("::")
+                    .next()
+                    .unwrap_or(without_cast)
+                    .trim()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// `HardwareAssetView` 中所有由行映射读取的列名
+    const HARDWARE_VIEW_COLUMNS: [&str; 31] = [
+        "id",
+        "asset_no",
+        "asset_type",
+        "category_id",
+        "asset_name",
+        "manufacturer",
+        "model",
+        "department_ids",
+        "user_ids",
+        "status",
+        "purchase_date",
+        "purchase_price",
+        "quantity",
+        "used_quantity",
+        "expire_date",
+        "description",
+        "created_by",
+        "created_at",
+        "updated_by",
+        "updated_at",
+        "deleted",
+        "hard_id",
+        "sn",
+        "mac_address",
+        "location",
+        "hardware_config",
+        "use_start_date",
+        "maintenance_vendor",
+        "maintenance_type",
+        "maintenance_expire_date",
+        "fault_desc",
+    ];
+
+    /// `IntangibleAssetView` 中所有由行映射读取的列名
+    const INTANGIBLE_VIEW_COLUMNS: [&str; 37] = [
+        "id",
+        "asset_no",
+        "asset_type",
+        "category_id",
+        "asset_name",
+        "manufacturer",
+        "model",
+        "department_ids",
+        "user_ids",
+        "status",
+        "purchase_date",
+        "purchase_price",
+        "quantity",
+        "used_quantity",
+        "expire_date",
+        "description",
+        "created_by",
+        "created_at",
+        "updated_by",
+        "updated_at",
+        "deleted",
+        "intangible_id",
+        "register_no",
+        "register_owner",
+        "register_date",
+        "valid_start_date",
+        "valid_end_date",
+        "right_status",
+        "license_key",
+        "license_type",
+        "authorized_scope",
+        "bind_type",
+        "bind_info",
+        "version",
+        "download_link",
+        "amortization_method",
+        "useful_life",
+        // amortization_amount / residual_rate 由下方 NUMERIC 用例单独覆盖
+    ];
+
+    /// NUMERIC 列必须以 `::float8` 投影后再映射到 `Option<f64>`。
+    ///
+    /// sqlx 只认 `FLOAT8`，`NUMERIC` 会让 `row.get::<Option<f64>>()` panic；
+    /// panic 发生在 hyper 连接任务里、又没有 CatchPanicLayer，
+    /// 于是客户端看到的是 `curl: (52) Empty reply from server` 而不是 500。
+    #[test]
+    fn hardware_select_casts_numeric_to_float8() {
+        let sql = hardware_select_sql("elco.");
+        assert!(
+            sql.contains("a.purchase_price::float8 as purchase_price"),
+            "固定资产查询遗漏 purchase_price 的 ::float8 投影（会导致 /api/assets/hardware 断连）:\n{}",
+            sql
+        );
+    }
+
+    /// 无形资产查询的 NUMERIC 列（含历史遗漏的 asset_type 投影）
+    #[test]
+    fn intangible_select_casts_numeric_to_float8() {
+        let sql = intangible_select_sql("elco.");
+        for expected in [
+            "a.purchase_price::float8 as purchase_price",
+            "i.amortization_amount::float8 as amortization_amount",
+            "i.residual_rate::float8 as residual_rate",
+        ] {
+            assert!(
+                sql.contains(expected),
+                "无形资产查询缺少 `{}`（NUMERIC 未投影，row.get 会 panic）:\n{}",
+                expected,
+                sql
+            );
+        }
+    }
+
+    /// 行映射按列名取值，SELECT 结果必须包含全部列，否则 `row.get` panic
+    #[test]
+    fn hardware_select_covers_view_columns() {
+        let sql = hardware_select_sql("elco.");
+        let columns = projected_columns(&sql);
+        for expected in HARDWARE_VIEW_COLUMNS {
+            assert!(
+                columns.iter().any(|column| column == expected),
+                "固定资产查询缺少列 `{}`（row.get 会 panic），实际投影: {:?}",
+                expected,
+                columns
+            );
+        }
+    }
+
+    /// 无形资产查询曾漏掉 `a.asset_type`，映射时取不到列直接 panic
+    #[test]
+    fn intangible_select_covers_view_columns() {
+        let sql = intangible_select_sql("elco.");
+        let columns = projected_columns(&sql);
+        for expected in INTANGIBLE_VIEW_COLUMNS
+            .iter()
+            .chain(["amortization_amount", "residual_rate"].iter())
+        {
+            assert!(
+                columns.iter().any(|column| column == expected),
+                "无形资产查询缺少列 `{}`（row.get 会 panic），实际投影: {:?}",
+                expected,
+                columns
+            );
+        }
+    }
+
+    /// 表前缀必须被拼进 SQL（多租户 schema 分隔）
+    #[test]
+    fn select_sql_uses_schema_prefix() {
+        for sql in [
+            hardware_select_sql("elco."),
+            intangible_select_sql("elco."),
+        ] {
+            assert!(sql.contains("FROM elco.assets a"), "缺少 schema 前缀: {}", sql);
+        }
+    }
 }

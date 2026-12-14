@@ -22,6 +22,11 @@ use crate::spec::{
     SshTargetSpec, fingerprint_matches,
 };
 
+/// SFTP 子系统（复用本模块的 `connect` / `authenticate` / 指纹校验）
+#[cfg(feature = "sftp")]
+pub(crate) mod sftp;
+
+
 /// keepalive 间隔（秒）：终端长时间空闲时保活，避免中间 NAT 静默断链
 const KEEPALIVE_SECS: u64 = 30;
 /// 输入队列长度：一屏粘贴（几十 KB）也不会阻塞 WS 读循环

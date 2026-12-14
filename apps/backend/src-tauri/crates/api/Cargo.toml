@@ -27,11 +27,15 @@ sandbox.workspace = true
 sqlx.workspace = true
 storage.workspace = true
 tokio.workspace = true
+# SFTP 下载流（ReaderStream：AsyncRead → Body::from_stream）
+tokio-util.workspace = true
 workflow.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
 # 运维终端：WS 帧转发用的 SshEvent
 remote-shell.workspace = true
+# 图形远程桌面：中继泵用的 RelayLimits
+remote-desktop.workspace = true
 # 凭证前缀分流（utils::api_key::is_api_key_token / parse_api_key_prefix）
 utils.workspace = true
 # WS 一次性票据（uuid v4）

@@ -43,7 +43,7 @@ import type {
     ValidationIssue,
 } from './bpmn/types';
 import { BLANK_BPMN_XML } from './bpmn/template/blankDiagram';
-import { collectNodeTypes } from './bpmn/mapping/helpers';
+import { collectNodeTypes, detectDialect, validateForDialect } from './bpmn/mapping/helpers';
 import { definitionToBpmn } from './bpmn/mapping/definitionToBpmn';
 import {
     executeWorkflow,
@@ -384,6 +384,52 @@ export default function WorkflowEditor({ workflowId, onSaved }: WorkflowEditorPr
         }
     }, [name]);
 
+    /**
+     * 导出 Camunda 8 方言（`.bpmn`）。
+     *
+     * 两道校验：
+     * 1. `validateForDialect(definition, 'zeebe')`：IR 层的硬限制（Rhai 脚本、缺 correlationKey 的消息事件）；
+     * 2. `applyZeebeDialect` 在转换时补充元素级的 blocking 项（自由表达式、缺 calledElement 等）。
+     * 任一层有 `error` 即中止，不产出「看起来能部署、实际语义漂移」的文件。
+     */
+    const handleExportCamunda8 = useCallback(async () => {
+        try {
+            const current = apiRef.current;
+            if (!current) return;
+
+            const projection = await projectDefinition();
+            const dialectIssues = validateForDialect(projection.definition, 'zeebe');
+            const blocking = dialectIssues.filter((issue) => issue.level === 'error');
+            if (blocking.length > 0) {
+                setIssues((prev) => [...prev, ...dialectIssues]);
+                setError(`无法导出 Camunda 8：${blocking[0].message}`);
+                return;
+            }
+
+            const xmlText = await current.saveXml();
+            const { convertDialectXml, hasBlockingIssue } = await import(
+                './bpmn/mapping/zeebeDialectIo'
+            );
+            const converted = await convertDialectXml(xmlText, 'zeebe');
+            if (hasBlockingIssue(converted.issues)) {
+                setIssues((prev) => [...prev, ...converted.issues]);
+                const first = converted.issues.find((issue) => issue.level === 'error');
+                setError(`无法导出 Camunda 8：${first?.message ?? '存在无法转换的元素'}`);
+                return;
+            }
+            if (dialectIssues.length > 0 || converted.issues.length > 0) {
+                setIssues((prev) => [...prev, ...dialectIssues, ...converted.issues]);
+            }
+            downloadFile(
+                `${safeFileName(name)}.camunda8.bpmn`,
+                converted.xml,
+                'application/xml'
+            );
+        } catch (err) {
+            setError(err instanceof Error ? err.message : '导出 Camunda 8 BPMN 失败');
+        }
+    }, [name, projectDefinition]);
+
     const handleExportJson = useCallback(async () => {
         try {
             const projection = await projectDefinition();
@@ -432,9 +478,30 @@ export default function WorkflowEditor({ workflowId, onSaved }: WorkflowEditorPr
                 if (doc.getElementsByTagName('parsererror').length > 0 || !rootName.endsWith('definitions')) {
                     throw new Error('文件不是有效的 BPMN 2.0 XML');
                 }
-                setName(readProcessName(text) || lowerName.replace(/\.(bpmn|xml)$/i, ''));
+
+                // Camunda 8 方言先降级成 assets：否则 bpmninja 会把 topic 退化成节点 id、
+                // 审批人退化成 unassigned（parser.rs:166-178），属于静默跑错。
+                let nextXml = text;
+                if (detectDialect(text) === 'zeebe') {
+                    const { convertDialectXml, hasBlockingIssue } = await import(
+                        './bpmn/mapping/zeebeDialectIo'
+                    );
+                    const converted = await convertDialectXml(text, 'assets');
+                    if (hasBlockingIssue(converted.issues)) {
+                        setIssues(converted.issues);
+                        const first = converted.issues.find((issue) => issue.level === 'error');
+                        setError(
+                            `该文件是 Camunda 8 方言，但存在无法转换的项：${first?.message ?? '请检查流程'}`
+                        );
+                        return;
+                    }
+                    nextXml = converted.xml;
+                    if (converted.issues.length > 0) setIssues(converted.issues);
+                }
+
+                setName(readProcessName(nextXml) || lowerName.replace(/\.(bpmn|xml)$/i, ''));
                 setDescription('');
-                setXml(text);
+                setXml(nextXml);
             }
 
             setLastSaved(null);
@@ -590,6 +657,9 @@ export default function WorkflowEditor({ workflowId, onSaved }: WorkflowEditorPr
                     </Menu.Target>
                     <Menu.Dropdown>
                         <Menu.Item onClick={handleExportXml}>导出 BPMN XML (.bpmn)</Menu.Item>
+                        <Menu.Item onClick={handleExportCamunda8}>
+                            导出 Camunda 8 BPMN (.camunda8.bpmn)
+                        </Menu.Item>
                         <Menu.Item onClick={handleExportJson}>
                             导出工作流 JSON（含 bpmn_xml）
                         </Menu.Item>

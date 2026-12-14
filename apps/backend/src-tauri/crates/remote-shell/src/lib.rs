@@ -8,12 +8,18 @@
 //! [`SshError::Disabled`]，便于无网络环境先跑通上层（service / api）。
 
 pub mod error;
+pub mod sftp;
 mod spec;
 
 #[cfg(feature = "ssh")]
 mod imp;
 
-pub use self::error::SshError;
+pub use self::error::{SftpFailure, SshError};
+pub use self::sftp::{
+    MAX_LIST_ENTRIES, MAX_PATH_BYTES, SftpClient, SftpEntry, SftpFsStat, SftpKind, SftpListing,
+    SftpReadStream, SftpWriteStream, file_name_of, is_hidden_name, join_path, parent_path,
+    same_entry, sort_entries,
+};
 pub use self::spec::{
     DEFAULT_PORT, ExecOutput, HostKeyInfo, MAX_EXEC_BYTES, MAX_TIMEOUT_SECS, MIN_TIMEOUT_SECS,
     PTY_TERM, SessionCmd, SshAuth, SshEvent, SshSession, SshTargetSpec, fingerprint_matches,
@@ -24,6 +30,34 @@ pub use self::spec::{
 #[must_use]
 pub const fn ssh_enabled() -> bool {
     cfg!(feature = "ssh")
+}
+
+/// 编译期是否启用了 SFTP 传输
+#[must_use]
+pub const fn sftp_enabled() -> bool {
+    cfg!(feature = "sftp")
+}
+
+/// 认证并打开一个 SFTP 会话（一请求一连接，用完 `close()`）
+///
+/// # Errors
+///
+/// - [`SshError::Disabled`]：未启用 `sftp` feature；
+/// - 连接 / 握手 / 指纹 / 认证失败：同 [`probe`]；
+/// - [`SshError::Sftp`]：远端未开 `sftp` 子系统（`SftpFailure::Unsupported`）等。
+#[cfg(feature = "sftp")]
+pub async fn open_sftp(spec: &SshTargetSpec) -> Result<SftpClient, SshError> {
+    imp::sftp::open(spec).await
+}
+
+/// 打开 SFTP 会话（`sftp` feature 关闭时的占位实现）
+///
+/// # Errors
+///
+/// 恒返回 [`SshError::Disabled`]。
+#[cfg(not(feature = "sftp"))]
+pub async fn open_sftp(_spec: &SshTargetSpec) -> Result<SftpClient, SshError> {
+    Err(SshError::Disabled)
 }
 
 /// 只握手取主机密钥指纹（不认证）

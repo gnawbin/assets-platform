@@ -53,6 +53,9 @@ parser = {path = "crates/parser"}
 # 远程终端传输：只放 SSH 协议与字节流（零 HTTP / 零数据库），
 # 会话编排、审计与 WebSocket 桥接在 service / api 层
 remote-shell = {path = "crates/remote-shell"}
+# 图形远程桌面（VNC / RDP）：只放目标准入校验 + 建连 + 探活（零 HTTP / 零协议库），
+# WS 与 TCP 的字节泵在 api 层，会话与审计在 service 层（方案 §2 D6）
+remote-desktop = {path = "crates/remote-desktop"}
 # 混合路由检索：纯逻辑（路由决策 / RRF 融合 / 通道端口 trait），零数据库、零 HTTP；
 # 向量与图谱的 IO 适配器在 service 侧实现，内核 trustgraph-lite 不被本 crate 依赖
 retrieval = {path = "crates/retrieval"}
@@ -212,6 +215,10 @@ russh = {version = "0.65.4", default-features = false, features = [
   "flate2",
   "rsa",
 ]}
+# SFTP 客户端（文件浏览 / 上传 / 下载）：只吃 `AsyncRead + AsyncWrite` 的字节流，
+# 不绑定 russh 版本（russh 只是它的 dev-dependency），因此与上面的 russh 可共存。
+# 默认特性为空，无需额外 feature 开关；由 remote-shell 的 `sftp` feature 按需引入。
+russh-sftp = "4.0.0"
 
 # ---- 日志 / 追踪 ----
 opentelemetry = {version = "0.33.1", features = ["trace", "metrics", "logs"]}

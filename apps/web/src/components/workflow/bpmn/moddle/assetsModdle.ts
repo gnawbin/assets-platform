@@ -59,6 +59,13 @@ export const assetsModdle = {
                 { name: 'approvalTitle', isAttr: true, type: 'String' },
                 { name: 'approvalDescription', isAttr: true, type: 'String' },
                 { name: 'approvalVariable', isAttr: true, type: 'String' },
+                // Camunda 8 互操作字段（P1/P6）：平台侧记录，导出 zeebe 方言时使用
+                { name: 'candidateGroups', isAttr: true, type: 'String' },
+                { name: 'formKey', isAttr: true, type: 'String' },
+                { name: 'correlationKey', isAttr: true, type: 'String' },
+                { name: 'retries', isAttr: true, type: 'Integer' },
+                { name: 'timeout', isAttr: true, type: 'Integer' },
+                { name: 'dialect', isAttr: true, type: 'String' },
             ],
         },
     ],

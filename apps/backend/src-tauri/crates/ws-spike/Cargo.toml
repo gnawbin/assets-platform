@@ -1,0 +1,20 @@
+[package]
+edition = "2024"
+name = "ws-spike"
+version = "0.1.0"
+
+[lints]
+workspace = true
+
+# P0 spike 专用（实施方案 §9.3）：验证「纯 Rust WS 与 TCP 字节桥 + 现成浏览器端组件
+# （noVNC / IronRDP WASM）」这条链路是否成立。
+#
+# 不属于任何业务构建路径，验证完成即可整体删除本 crate；
+# 也刻意不依赖 remote-desktop / service / api —— 只复刻最小必要逻辑，
+# 避免「spike 通过但业务代码不通过」的假阳性。
+[dependencies]
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = {workspace = true, features = ["io-util"]}
+uuid.workspace = true

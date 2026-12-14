@@ -29,6 +29,7 @@ import {
   IconChevronDown,
   IconBox,
   IconActivity,
+  IconFolder,
 } from '@tabler/icons-react';
 
 import { getUserMenus, type MenuItem } from '@/services/menuService';
@@ -52,6 +53,8 @@ const ICON_MAP: Record<string, React.ReactNode> = {
   IconBox: <IconBox size={18} />,
   // 菜单 64「主机监控」
   IconActivity: <IconActivity size={18} />,
+  // 菜单 65「SFTP 文件」
+  IconFolder: <IconFolder size={18} />,
 };
 
 

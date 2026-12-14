@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
     ActionIcon,
     Alert,
@@ -19,6 +20,7 @@ import {
 } from '@mantine/core';
 import {
     IconAlertCircle,
+    IconFolder,
     IconPencil,
     IconPlayerPlay,
     IconPlugOff,
@@ -54,6 +56,7 @@ function describeError(err: unknown): string {
 }
 
 export default function OpsTerminalPage() {
+    const router = useRouter();
     const [targets, setTargets] = useState<SshTargetView[]>([]);
     const [sessions, setSessions] = useState<SshSessionView[]>([]);
     const [loading, setLoading] = useState(true);
@@ -227,6 +230,16 @@ export default function OpsTerminalPage() {
                         </Text>
                     </div>
                     <Group gap="xs">
+                        {/* 方案 §2 D4 / §14：SFTP 文件管理是独立页面，终端页只放入口按钮 */}
+                        <Button
+                            variant="default"
+                            leftSection={<IconFolder size={16} />}
+                            onClick={() => router.push(
+                                selected ? `/ops/sftp?target=${encodeURIComponent(selected.id)}` : '/ops/sftp',
+                            )}
+                        >
+                            SFTP 文件
+                        </Button>
                         <Button
                             variant="default"
                             leftSection={<IconRefresh size={16} />}

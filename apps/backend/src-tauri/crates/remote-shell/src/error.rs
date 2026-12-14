@@ -44,10 +44,46 @@ pub enum SshError {
     #[error("凭证不可用：{0}")]
     Credential(String),
 
+    /// SFTP 文件操作失败（路径不存在 / 权限不足 / 远端不支持 / 连接中断）
+    #[error("SFTP 操作失败：{0}")]
+    Sftp(SftpFailure),
+
     /// 其余底层错误
     #[error("SSH 错误：{0}")]
     Other(String),
 }
+
+/// SFTP 失败分类
+///
+/// 传输层只保留「用户能看懂 + 上层能映射状态码」的粒度：
+/// service 据此给出 404 / 403 / 409 / 504 / 502，不再解析底层错误字符串。
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SftpFailure {
+    /// 远端路径不存在（`SSH_FX_NO_SUCH_FILE`）
+    #[error("路径不存在：{0}")]
+    NotFound(String),
+
+    /// 远端拒绝访问（`SSH_FX_PERMISSION_DENIED`）
+    #[error("权限不足：{0}")]
+    PermissionDenied(String),
+
+    /// 远端不支持（未启用 sftp 子系统 / 缺扩展 / `SSH_FX_OP_UNSUPPORTED`）
+    #[error("远端不支持：{0}")]
+    Unsupported(String),
+
+    /// 连接中断（`SSH_FX_NO_CONNECTION` / `SSH_FX_CONNECTION_LOST`）
+    #[error("连接中断：{0}")]
+    ConnectionLost(String),
+
+    /// 应答超时（`russh-sftp` 的本地超时）
+    #[error("应答超时：{0}")]
+    Timeout(String),
+
+    /// 其余远端失败（含 `SSH_FX_FAILURE`：目录非空 / 目标已存在等）
+    #[error("{0}")]
+    Other(String),
+}
+
 
 impl SshError {
     /// 是否属于「配置 / 凭证」类错误（前端提示需要改配置，而不是重试）

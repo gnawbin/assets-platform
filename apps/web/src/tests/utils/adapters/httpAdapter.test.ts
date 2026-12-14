@@ -197,6 +197,18 @@ const REGISTERED_COMMANDS: string[] = [
     'get_ssh_monitor_history',
     'collect_ssh_monitor_now',
     'kill_ssh_process',
+
+    // 运维终端（SFTP）：HTTP-only 命令（方案 §8.3）
+    // 下载流（GET .../files/download）走一次性票据由 sftpService 直拼 URL，
+    // 上传走 XHR 拿进度；这里只登记「命令名 ↔ 路由」契约，与 httpAdapter 映射表逐字一致。
+    'get_sftp_files',
+    'get_sftp_file_stat',
+    'create_sftp_dir',
+    'rename_sftp_file',
+    'delete_sftp_files',
+    'upload_sftp_file',
+    'create_sftp_download_ticket',
+    'get_sftp_file_ops',
 ];
 
 describe('httpAdapter 命令路由映射表', () => {
@@ -208,6 +220,28 @@ describe('httpAdapter 命令路由映射表', () => {
         );
 
         expect(missing).toEqual([]);
+    });
+
+    it('SFTP 命令在映射表与 HTTP-only 清单中成对登记（方案 §8.3）', () => {
+        const SFTP_COMMANDS = [
+            'get_sftp_files',
+            'get_sftp_file_stat',
+            'create_sftp_dir',
+            'rename_sftp_file',
+            'delete_sftp_files',
+            'upload_sftp_file',
+            'create_sftp_download_ticket',
+            'get_sftp_file_ops',
+        ];
+
+        for (const command of SFTP_COMMANDS) {
+            expect(Object.prototype.hasOwnProperty.call(COMMAND_ROUTE_MAP, command)).toBe(true);
+            expect(REGISTERED_COMMANDS).toContain(command);
+        }
+        // 下载流不进映射表（票据直拼 URL），避免被误登记成 Bearer 路由
+        expect(
+            Object.prototype.hasOwnProperty.call(COMMAND_ROUTE_MAP, 'download_sftp_file'),
+        ).toBe(false);
     });
 
     it('未暴露清单保持最小且不与映射表重叠', () => {

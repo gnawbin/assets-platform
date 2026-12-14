@@ -12,10 +12,14 @@ default = []
 # SSH 传输实现（russh 客户端）。关闭时仍可编译，`probe` / `open` 返回
 # `SshError::Disabled`，方便无网络环境先跑通其余层。
 ssh = ["dep:russh"]
+# SFTP 文件传输（russh-sftp 客户端）：依赖 ssh，复用同一套握手 / 认证 / 指纹校验。
+# 关闭时本 crate 仍可编译，`open_sftp` 返回 `SshError::Disabled`（上层映射 503）。
+sftp = ["ssh", "dep:russh-sftp"]
 
 # 所有依赖版本均在根 Cargo.toml 的 [workspace.dependencies] 中定义
 [dependencies]
 russh = {workspace = true, optional = true}
+russh-sftp = {workspace = true, optional = true}
 serde.workspace = true
 thiserror.workspace = true
 tokio = {workspace = true, features = ["io-util", "macros", "net", "rt"]}

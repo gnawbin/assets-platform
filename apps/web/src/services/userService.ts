@@ -59,6 +59,8 @@ export function insertUser(params: {
     email: string | null;
     phone: string | null;
     departmentId: string | null;
+    /** 可选：创建时绑定角色；当前页面暂无角色选择器，显式传 null 保持契约完整 */
+    roleId?: string | null;
     status: number;
     nickname: string | null;
     personId: string | null;
@@ -73,6 +75,7 @@ export function insertUser(params: {
         email: params.email,
         phone: params.phone,
         department_id: params.departmentId,
+        role_id: params.roleId ?? null,
         status: params.status,
         nickname: params.nickname,
         person_id: params.personId,
@@ -90,6 +93,8 @@ export function updateUser(params: {
     email: string | null;
     phone: string | null;
     departmentId: string | null;
+    /** 可选：编辑时同步角色；未传则保持原角色不变（后端当前忽略该字段） */
+    roleId?: string | null;
     status: number;
     nickname: string | null;
     personId: string | null;
@@ -103,6 +108,7 @@ export function updateUser(params: {
         email: params.email,
         phone: params.phone,
         department_id: params.departmentId,
+        role_id: params.roleId ?? null,
         status: params.status,
         nickname: params.nickname,
         person_id: params.personId,
