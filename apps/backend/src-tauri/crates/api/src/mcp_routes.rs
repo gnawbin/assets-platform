@@ -38,6 +38,17 @@ use super::auth::UserContext;
 use super::response::{ApiError, ApiResponse};
 
 /// 版本列表。
+#[utoipa::path(
+    get,
+    path = "/api/mcp/services/{serviceId}/versions",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "版本列表（按版本号倒序）", body = ApiResponse<Vec<service::mcp_service::McpVersionView>>),
+        (status = 401, description = "未认证", body = ApiError),
+        (status = 500, description = "服务端错误", body = ApiError),
+    )
+)]
 pub async fn list_versions(
     Path(serviceId): Path<String>,
 ) -> Result<Json<ApiResponse<Vec<McpVersionView>>>, ApiError> {
@@ -50,6 +61,18 @@ pub async fn list_versions(
 }
 
 /// 归档新版本（标准三文件）。
+#[utoipa::path(
+    post,
+    path = "/api/mcp/services/{serviceId}/versions",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    request_body = service::mcp_service::McpVersionInput,
+    responses(
+        (status = 200, description = "归档成功", body = ApiResponse<service::mcp_service::McpVersionView>),
+        (status = 400, description = "参数错误", body = ApiError),
+        (status = 401, description = "未认证", body = ApiError),
+    )
+)]
 pub async fn create_version(
     Extension(user): Extension<UserContext>,
     Path(serviceId): Path<String>,
@@ -64,6 +87,21 @@ pub async fn create_version(
 }
 
 /// 回滚到指定版本（切换默认版本并停止进程）。
+#[utoipa::path(
+    post,
+    path = "/api/mcp/services/{serviceId}/versions/{versionId}/rollback",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    params(
+        ("serviceId" = String, Path, description = "服务 ID"),
+        ("versionId" = String, Path, description = "版本 ID"),
+    ),
+    responses(
+        (status = 200, description = "回滚成功", body = ApiResponse<service::mcp_service::McpVersionView>),
+        (status = 400, description = "参数错误", body = ApiError),
+        (status = 401, description = "未认证", body = ApiError),
+    )
+)]
 pub async fn rollback_version(
     Path((serviceId, versionId)): Path<(String, String)>,
 ) -> Result<Json<ApiResponse<McpVersionView>>, ApiError> {
@@ -77,6 +115,17 @@ pub async fn rollback_version(
 }
 
 /// 删除版本（默认版本禁止删除）。
+#[utoipa::path(
+    delete,
+    path = "/api/mcp/versions/{versionId}",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "删除成功（data 为 null）"),
+        (status = 400, description = "参数错误或默认版本不可删除", body = ApiError),
+        (status = 401, description = "未认证", body = ApiError),
+    )
+)]
 pub async fn delete_version(Path(versionId): Path<String>) -> Result<Json<ApiResponse<()>>, ApiError> {
     let id = parse_id(&versionId)?;
     mcp_service::delete_version(id)
@@ -87,6 +136,17 @@ pub async fn delete_version(Path(versionId): Path<String>) -> Result<Json<ApiRes
 }
 
 /// 启动本机 MCP（物化默认版本 + 拉进程 + 等待 tools/list）。
+#[utoipa::path(
+    post,
+    path = "/api/mcp/services/{serviceId}/start",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "启动成功", body = ApiResponse<service::mcp_service::McpStartView>),
+        (status = 400, description = "启动失败", body = ApiError),
+        (status = 401, description = "未认证", body = ApiError),
+    )
+)]
 pub async fn start_service(
     Path(serviceId): Path<String>,
 ) -> Result<Json<ApiResponse<McpStartView>>, ApiError> {
@@ -99,6 +159,17 @@ pub async fn start_service(
 }
 
 /// 停止本机 MCP（幂等）。
+#[utoipa::path(
+    post,
+    path = "/api/mcp/services/{serviceId}/stop",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "停止结果（`true` 表示确实有进程被停止）", body = ApiResponse<bool>),
+        (status = 400, description = "参数错误", body = ApiError),
+        (status = 401, description = "未认证", body = ApiError),
+    )
+)]
 pub async fn stop_service(
     Path(serviceId): Path<String>,
 ) -> Result<Json<ApiResponse<bool>>, ApiError> {
@@ -111,6 +182,17 @@ pub async fn stop_service(
 }
 
 /// 启动日志（内存缓冲 + 最近一次运行记录兜底）。
+#[utoipa::path(
+    get,
+    path = "/api/mcp/services/{serviceId}/logs",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "启动日志", body = ApiResponse<service::mcp_service::McpLogsView>),
+        (status = 401, description = "未认证", body = ApiError),
+        (status = 500, description = "服务端错误", body = ApiError),
+    )
+)]
 pub async fn get_logs(
     Path(serviceId): Path<String>,
 ) -> Result<Json<ApiResponse<McpLogsView>>, ApiError> {
@@ -125,7 +207,7 @@ pub async fn get_logs(
 // ======================== 生成器 / 队列（P3） ========================
 
 /// 生成请求（字段名与前端参数保持一致）。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct GenerateRequest {
     /// 服务名（租户内唯一）
     #[serde(rename = "serviceName")]
@@ -150,7 +232,7 @@ pub struct GenerateRequest {
 }
 
 /// 队列查询参数。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
 pub struct McpTaskQuery {
     /// 状态筛选：pending / running / completed / failed
     #[serde(default)]
@@ -161,7 +243,7 @@ pub struct McpTaskQuery {
 }
 
 /// 生成任务视图。
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct McpTaskView {
     /// 任务 id
     #[serde(rename = "taskId")]
@@ -256,6 +338,19 @@ fn enqueue_generate(tenant: String, payload: StoredGeneratePayload) -> task_queu
 }
 
 /// 入队 MCP 生成任务（202）。
+#[utoipa::path(
+    post,
+    path = "/api/mcp/generate",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    request_body = GenerateRequest,
+    responses(
+        (status = 202, description = "已入队，返回 `{ taskId, status }`", body = ApiResponse<serde_json::Value>),
+        (status = 400, description = "参数错误", body = ApiError),
+        (status = 401, description = "未认证", body = ApiError),
+        (status = 503, description = "任务队列未开启 / 不可用", body = ApiError),
+    )
+)]
 pub async fn generate_mcp_service(
     Extension(user): Extension<UserContext>,
     Json(request): Json<GenerateRequest>,
@@ -296,6 +391,17 @@ pub async fn generate_mcp_service(
 }
 
 /// 生成任务列表（按创建时间倒序）。
+#[utoipa::path(
+    get,
+    path = "/api/mcp/tasks",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "生成任务列表", body = ApiResponse<Vec<McpTaskView>>),
+        (status = 401, description = "未认证", body = ApiError),
+        (status = 500, description = "服务端错误", body = ApiError),
+    )
+)]
 pub async fn list_mcp_tasks(
     Query(query): Query<McpTaskQuery>,
 ) -> Result<Json<ApiResponse<Vec<McpTaskView>>>, ApiError> {
@@ -317,6 +423,19 @@ pub async fn list_mcp_tasks(
 }
 
 /// 按原参数重试已结束任务（202）。
+#[utoipa::path(
+    post,
+    path = "/api/mcp/tasks/{taskId}/retry",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 202, description = "已按原参数重新入队，返回 `{ taskId, status }`", body = ApiResponse<serde_json::Value>),
+        (status = 400, description = "任务尚未结束或参数缺失", body = ApiError),
+        (status = 401, description = "未认证", body = ApiError),
+        (status = 404, description = "任务不存在", body = ApiError),
+        (status = 500, description = "服务端错误", body = ApiError),
+    )
+)]
 pub async fn retry_mcp_task(
     Extension(user): Extension<UserContext>,
     Path(taskId): Path<String>,
@@ -366,6 +485,18 @@ pub async fn retry_mcp_task(
 }
 
 /// 删除已结束的生成任务（pending / running 拒绝）。
+#[utoipa::path(
+    delete,
+    path = "/api/mcp/tasks/{taskId}",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "删除成功（data 为 null）"),
+        (status = 400, description = "任务不存在或尚未结束", body = ApiError),
+        (status = 401, description = "未认证", body = ApiError),
+        (status = 500, description = "服务端错误", body = ApiError),
+    )
+)]
 pub async fn delete_mcp_task(
     Path(taskId): Path<String>,
 ) -> Result<Json<ApiResponse<()>>, ApiError> {
@@ -386,7 +517,7 @@ pub async fn delete_mcp_task(
 
 
 /// 执行工具请求体。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct ExecuteToolRequest {
     /// 工具入参（JSON 对象）。
     #[serde(default)]
@@ -400,7 +531,7 @@ pub struct ExecuteToolRequest {
 }
 
 /// 保存变量请求体。
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct SaveVarsRequest {
     /// 全量变量集（空值 = 删除该变量）。
     #[serde(default)]
@@ -413,6 +544,17 @@ fn parse_id(raw: &str) -> Result<i64, ApiError> {
 }
 
 /// 服务列表。
+#[utoipa::path(
+    get,
+    path = "/api/mcp/services",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "服务列表", body = ApiResponse<Vec<service::mcp_service::McpServiceView>>),
+        (status = 401, description = "未认证", body = ApiError),
+        (status = 500, description = "服务端错误", body = ApiError),
+    )
+)]
 pub async fn list_services() -> Result<Json<ApiResponse<Vec<McpServiceView>>>, ApiError> {
     mcp_service::list_services()
         .await
@@ -422,6 +564,18 @@ pub async fn list_services() -> Result<Json<ApiResponse<Vec<McpServiceView>>>, A
 }
 
 /// 服务详情。
+#[utoipa::path(
+    get,
+    path = "/api/mcp/services/{serviceId}",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "服务详情", body = ApiResponse<service::mcp_service::McpServiceView>),
+        (status = 400, description = "参数错误", body = ApiError),
+        (status = 401, description = "未认证", body = ApiError),
+        (status = 404, description = "服务不存在", body = ApiError),
+    )
+)]
 pub async fn get_service(
     Path(serviceId): Path<String>,
 ) -> Result<Json<ApiResponse<McpServiceView>>, ApiError> {
@@ -434,6 +588,18 @@ pub async fn get_service(
 }
 
 /// 手动注册服务。
+#[utoipa::path(
+    post,
+    path = "/api/mcp/services",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    request_body = service::mcp_service::McpServiceInput,
+    responses(
+        (status = 200, description = "注册成功", body = ApiResponse<service::mcp_service::McpServiceView>),
+        (status = 400, description = "参数错误", body = ApiError),
+        (status = 401, description = "未认证", body = ApiError),
+    )
+)]
 pub async fn create_service(
     Extension(user): Extension<UserContext>,
     Json(input): Json<McpServiceInput>,
@@ -446,6 +612,18 @@ pub async fn create_service(
 }
 
 /// 更新服务。
+#[utoipa::path(
+    put,
+    path = "/api/mcp/services/{serviceId}",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    request_body = service::mcp_service::McpServiceInput,
+    responses(
+        (status = 200, description = "更新成功", body = ApiResponse<service::mcp_service::McpServiceView>),
+        (status = 400, description = "参数错误", body = ApiError),
+        (status = 401, description = "未认证", body = ApiError),
+    )
+)]
 pub async fn update_service(
     Extension(user): Extension<UserContext>,
     Path(serviceId): Path<String>,
@@ -460,6 +638,17 @@ pub async fn update_service(
 }
 
 /// 删除服务（软删）。
+#[utoipa::path(
+    delete,
+    path = "/api/mcp/services/{serviceId}",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "删除成功（data 为 null）"),
+        (status = 400, description = "参数错误", body = ApiError),
+        (status = 401, description = "未认证", body = ApiError),
+    )
+)]
 pub async fn delete_service(
     Path(serviceId): Path<String>,
 ) -> Result<Json<ApiResponse<()>>, ApiError> {
@@ -472,6 +661,17 @@ pub async fn delete_service(
 }
 
 /// 测试连接（不可达返回 `ok=false`，仍为 200）。
+#[utoipa::path(
+    post,
+    path = "/api/mcp/services/{serviceId}/test",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "测试结果（`ok=false` 表示不可达，仍返回 200）", body = ApiResponse<service::mcp_service::McpHealthView>),
+        (status = 400, description = "参数错误", body = ApiError),
+        (status = 401, description = "未认证", body = ApiError),
+    )
+)]
 pub async fn test_service(
     Path(serviceId): Path<String>,
 ) -> Result<Json<ApiResponse<McpHealthView>>, ApiError> {
@@ -484,6 +684,17 @@ pub async fn test_service(
 }
 
 /// 发现工具。
+#[utoipa::path(
+    post,
+    path = "/api/mcp/services/{serviceId}/discover",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "发现到的工具列表", body = ApiResponse<Vec<service::mcp_service::McpToolView>>),
+        (status = 400, description = "参数或连接错误", body = ApiError),
+        (status = 401, description = "未认证", body = ApiError),
+    )
+)]
 pub async fn discover_service(
     Path(serviceId): Path<String>,
 ) -> Result<Json<ApiResponse<Vec<McpToolView>>>, ApiError> {
@@ -496,6 +707,17 @@ pub async fn discover_service(
 }
 
 /// 工具列表。
+#[utoipa::path(
+    get,
+    path = "/api/mcp/services/{serviceId}/tools",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "已发现工具列表", body = ApiResponse<Vec<service::mcp_service::McpToolView>>),
+        (status = 401, description = "未认证", body = ApiError),
+        (status = 500, description = "服务端错误", body = ApiError),
+    )
+)]
 pub async fn list_tools(
     Path(serviceId): Path<String>,
 ) -> Result<Json<ApiResponse<Vec<McpToolView>>>, ApiError> {
@@ -508,6 +730,17 @@ pub async fn list_tools(
 }
 
 /// 变量列表（掩码）。
+#[utoipa::path(
+    get,
+    path = "/api/mcp/services/{serviceId}/vars",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "变量列表（值固定掩码）", body = ApiResponse<Vec<service::mcp_service::McpVarView>>),
+        (status = 401, description = "未认证", body = ApiError),
+        (status = 500, description = "服务端错误", body = ApiError),
+    )
+)]
 pub async fn list_vars(
     Path(serviceId): Path<String>,
 ) -> Result<Json<ApiResponse<Vec<McpVarView>>>, ApiError> {
@@ -520,6 +753,18 @@ pub async fn list_vars(
 }
 
 /// 保存变量（全量替换；空值 = 删除）。
+#[utoipa::path(
+    put,
+    path = "/api/mcp/services/{serviceId}/vars",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    request_body = SaveVarsRequest,
+    responses(
+        (status = 200, description = "保存后的变量列表（值固定掩码）", body = ApiResponse<Vec<service::mcp_service::McpVarView>>),
+        (status = 400, description = "参数错误", body = ApiError),
+        (status = 401, description = "未认证", body = ApiError),
+    )
+)]
 pub async fn save_vars(
     Path(serviceId): Path<String>,
     Json(request): Json<SaveVarsRequest>,
@@ -533,6 +778,22 @@ pub async fn save_vars(
 }
 
 /// 执行工具。
+#[utoipa::path(
+    post,
+    path = "/api/mcp/services/{serviceId}/tools/{toolName}/execute",
+    tag = "MCP 资产治理",
+    security(("bearer_auth" = [])),
+    params(
+        ("serviceId" = String, Path, description = "服务 ID"),
+        ("toolName" = String, Path, description = "工具名"),
+    ),
+    request_body = ExecuteToolRequest,
+    responses(
+        (status = 200, description = "执行结果", body = ApiResponse<service::mcp_service::McpToolCallView>),
+        (status = 400, description = "参数错误 / 未确认 / 执行失败", body = ApiError),
+        (status = 401, description = "未认证", body = ApiError),
+    )
+)]
 pub async fn execute_tool(
     Extension(user): Extension<UserContext>,
     Path((serviceId, toolName)): Path<(String, String)>,

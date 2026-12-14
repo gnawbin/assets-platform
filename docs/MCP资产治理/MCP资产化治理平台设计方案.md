@@ -690,5 +690,5 @@ prettier --write（mcp 页面/service/文档）	✅ unchanged（全部符合格�
 base_version_id 已随请求入库并透传，但当前生成是新建版本而非基于旧版本的增量修改（后续可把基础版本作为修复上下文）。
 LLMRouter 为每个生成任务临时构造并 refresh_providers，未复用进程单例；多任务并发时会有重复查库（P4 可注入全局 Router）。
 生成中任务不能删除（后端 400）；若 worker 进程崩溃，任务会由 apalis 心跳判死，票据需在维护 cron 中收敛（已有 maintenance 兜底逻辑）。
-剩余 P4：apidoc OpenAPI 登记、bootstrap 退出时 shutdown_runtime()、非默认版本缓存清理 cron、文档回填。
+剩余 P4：文档回填（apidoc OpenAPI 登记、bootstrap / Tauri 退出时 `shutdown_runtime()`、删除版本/服务时缓存清理与维护 cron 非默认版本清理已落地）。
 如需继续，下一步可做 P4 联调收尾（OpenAPI、退出钩子、缓存清理、E2E 冒烟清单）。

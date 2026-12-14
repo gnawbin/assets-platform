@@ -69,13 +69,28 @@ fn safe_segment(value: &str) -> Result<&str, McpError> {
     Ok(value)
 }
 
+/// 服务缓存目录：`{cache_root}/{service}`。
+pub fn service_dir(service_name: &str) -> Result<PathBuf, McpError> {
+    let service = safe_segment(service_name)?;
+    Ok(cache_root().join(service))
+}
+
 /// 版本工作目录：`{cache_root}/{service}/v{version}`。
 pub fn version_dir(service_name: &str, version_no: i32) -> Result<PathBuf, McpError> {
-    let service = safe_segment(service_name)?;
     if version_no <= 0 {
         return Err(McpError::Invalid(format!("版本号必须为正数：{version_no}")));
     }
-    Ok(cache_root().join(service).join(format!("v{version_no}")))
+    Ok(service_dir(service_name)?.join(format!("v{version_no}")))
+}
+
+/// 解析缓存子目录名 `v{n}`（非版本目录返回 `None`）。
+///
+/// 只认 `v` 前缀 + 正整数，供非默认版本缓存清理筛选目录。
+#[must_use]
+pub fn parse_version_dir_name(raw: &str) -> Option<i32> {
+    let digits = raw.strip_prefix('v')?;
+    let version_no = digits.parse::<i32>().ok()?;
+    (version_no > 0).then_some(version_no)
 }
 
 /// 版本文件相对路径校验（拒绝绝对路径、`..`、`.`）。
@@ -481,6 +496,16 @@ mod tests {
         assert!(version_dir("../etc", 1).is_err());
         assert!(version_dir("tower-mcp", 0).is_err());
         assert!(version_dir("tower-mcp", 2).is_ok());
+    }
+
+    #[test]
+    fn version_dir_name_parses_only_positive_versions() {
+        assert_eq!(parse_version_dir_name("v1"), Some(1));
+        assert_eq!(parse_version_dir_name("v12"), Some(12));
+        assert_eq!(parse_version_dir_name("v0"), None);
+        assert_eq!(parse_version_dir_name("v-1"), None);
+        assert_eq!(parse_version_dir_name("1"), None);
+        assert_eq!(parse_version_dir_name("tmp"), None);
     }
 
     #[test]

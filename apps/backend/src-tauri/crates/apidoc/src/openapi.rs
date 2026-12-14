@@ -54,6 +54,7 @@ use utoipa::{Modify, OpenApi};
         (name = "技能", description = "Agent Skill 注册与执行"),
         (name = "API Key", description = "外部系统 API Key 管理（JWT 管理员专用，API Key 自身禁止管理）"),
         (name = "OAuth 2.1", description = "OAuth 2.1 授权服务器与客户端注册（方案 A：Bearer JWT + 同意页）"),
+        (name = "MCP 资产治理", description = "MCP 服务注册、版本归档、本机运行与生成队列"),
     ),
     // 只登记已标注 #[utoipa::path] 的 handler；新增接口时同步追加。
     paths(
@@ -268,6 +269,29 @@ use utoipa::{Modify, OpenApi};
         api::oauth_routes::create_oauth_client,
         api::oauth_routes::update_oauth_client,
         api::oauth_routes::delete_oauth_client,
+        // MCP 资产治理（P1 服务 / P2 版本与运行 / P3 生成队列）
+        api::mcp_routes::list_services,
+        api::mcp_routes::create_service,
+        api::mcp_routes::get_service,
+        api::mcp_routes::update_service,
+        api::mcp_routes::delete_service,
+        api::mcp_routes::test_service,
+        api::mcp_routes::discover_service,
+        api::mcp_routes::list_tools,
+        api::mcp_routes::execute_tool,
+        api::mcp_routes::list_vars,
+        api::mcp_routes::save_vars,
+        api::mcp_routes::list_versions,
+        api::mcp_routes::create_version,
+        api::mcp_routes::rollback_version,
+        api::mcp_routes::delete_version,
+        api::mcp_routes::start_service,
+        api::mcp_routes::stop_service,
+        api::mcp_routes::get_logs,
+        api::mcp_routes::generate_mcp_service,
+        api::mcp_routes::list_mcp_tasks,
+        api::mcp_routes::retry_mcp_task,
+        api::mcp_routes::delete_mcp_task,
     ),
     modifiers(&BearerAuthAddon)
 )]

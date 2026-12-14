@@ -36,7 +36,7 @@ const MAX_SERVICE_NAME_LEN: usize = 128;
 // ======================== 入参 DTO ========================
 
 /// 认证头（明文只在请求体内出现，落库前立即加密）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct McpHeaderInput {
     /// 头名（如 `Authorization`）。
     pub name: String,
@@ -45,7 +45,7 @@ pub struct McpHeaderInput {
 }
 
 /// 新建 / 更新服务的入参。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct McpServiceInput {
     /// 服务名（租户内唯一，作为 OSS 目录与包名）。
     pub name: String,
@@ -70,7 +70,7 @@ pub struct McpServiceInput {
 }
 
 /// 服务变量（改动属于 RESTART REQUIRED）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct McpVarInput {
     /// 变量名（环境变量风格，如 `TOWER_TOKEN`）。
     pub key: String,
@@ -88,7 +88,7 @@ const fn default_true() -> bool {
 // ======================== 视图 DTO ========================
 
 /// 服务视图（不含任何凭证明文）。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct McpServiceView {
     /// 雪花 ID（字符串，避免前端丢精度）。
     pub id: String,
@@ -119,7 +119,7 @@ pub struct McpServiceView {
 }
 
 /// 变量视图（只回掩码）。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct McpVarView {
     /// 变量名。
     pub key: String,
@@ -130,7 +130,7 @@ pub struct McpVarView {
 }
 
 /// 工具视图。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct McpToolView {
     /// 工具名。
     pub name: String,
@@ -145,7 +145,7 @@ pub struct McpToolView {
 }
 
 /// 连通性 / 发现结果。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct McpHealthView {
     /// 是否成功。
     pub ok: bool,
@@ -162,7 +162,7 @@ pub struct McpHealthView {
 }
 
 /// 工具执行结果。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct McpToolCallView {
     /// 工具名。
     pub tool_name: String,
@@ -179,7 +179,7 @@ pub struct McpToolCallView {
 // ======================== 版本 / 运行视图 ========================
 
 /// 归档文件（路径必须是包内相对路径）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct McpVersionFileInput {
     /// 相对路径（如 `main.py`）。
     pub path: String,
@@ -188,7 +188,7 @@ pub struct McpVersionFileInput {
 }
 
 /// 归档请求。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct McpVersionInput {
     /// 标准三文件（`pyproject.toml` / `main.py` / `README.md`）。
     #[serde(default)]
@@ -199,7 +199,7 @@ pub struct McpVersionInput {
 }
 
 /// 版本视图。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct McpVersionView {
     /// 雪花 ID（字符串）。
     pub id: String,
@@ -224,7 +224,7 @@ pub struct McpVersionView {
 }
 
 /// 启动结果。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct McpStartView {
     /// 进程 PID。
     pub pid: u32,
@@ -235,7 +235,7 @@ pub struct McpStartView {
 }
 
 /// 日志视图。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct McpLogsView {
     /// 进程是否在运行。
     pub running: bool,
@@ -685,12 +685,16 @@ pub async fn update_service(
     get_service(id).await
 }
 
-/// 删除服务（软删）。
+/// 删除服务（软删 + 停进程 + 尽力清理本机缓存目录）。
 pub async fn delete_service(id: i64) -> Result<(), String> {
+    let current = load_row(id).await?;
+    // 先停掉托管进程，避免删除后仍占用缓存目录 / 端口
+    let _ = runtime::stop(id).await;
+
     let pool = database::get_write_pool().map_err(|err| format!("数据库连接失败: {err}"))?;
     let p = database::schema_prefix();
     let sql = format!(
-        "UPDATE {p}mcp_service SET deleted = 1, status = 'offline', updated_at = NOW() \
+        "UPDATE {p}mcp_service SET deleted = 1, status = 'offline', pid = NULL, updated_at = NOW() \
          WHERE id = $1 AND deleted = 0"
     );
     let affected = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -702,6 +706,19 @@ pub async fn delete_service(id: i64) -> Result<(), String> {
     if affected == 0 {
         return Err(format!("MCP 服务不存在：{id}"));
     }
+
+    // 本机缓存目录（所有版本物化文件）尽力删除；失败只告警
+    if let Ok(dir) = runtime::service_dir(&current.name)
+        && dir.exists()
+    {
+        match tokio::fs::remove_dir_all(&dir).await {
+            Ok(()) => info!(mcp_id = id, path = %dir.display(), "已清理服务本机缓存"),
+            Err(err) => {
+                warn!(mcp_id = id, path = %dir.display(), error = %err, "清理服务本机缓存失败（忽略）");
+            }
+        }
+    }
+
     info!(mcp_id = id, "MCP 服务已删除（软删）");
     Ok(())
 }
@@ -1034,8 +1051,108 @@ pub async fn delete_version(version_id: i64) -> Result<(), String> {
         }
     }
 
+    // 本地版本缓存目录同步清理（尽力而为；进程只运行默认版本，被删版本不会在用）
+    if let Ok(dir) = runtime::version_dir(&service.name, version.version_no)
+        && dir.exists()
+    {
+        match tokio::fs::remove_dir_all(&dir).await {
+            Ok(()) => info!(
+                mcp_version = version_id,
+                path = %dir.display(),
+                "已清理版本本机缓存"
+            ),
+            Err(err) => warn!(
+                mcp_version = version_id,
+                path = %dir.display(),
+                error = %err,
+                "清理版本本机缓存失败（忽略）"
+            ),
+        }
+    }
+
     info!(mcp_version = version_id, "MCP 版本已删除");
     Ok(())
+}
+
+/// 清理本机 MCP 缓存：删除每个本地服务下**非默认版本**的 `v{n}` 目录。
+///
+/// - 运行中的服务跳过（避免删掉正在使用的物化文件）；
+/// - 无默认版本（默认版本已删除 / 未设置）视为无可保留版本；
+/// - 返回本次删除的目录数，由任务队列维护 cron 按租户 schema 调用。
+pub async fn cleanup_version_cache() -> Result<u64, String> {
+    let pool = database::get_read_pool().map_err(|err| format!("数据库连接失败: {err}"))?;
+    let p = database::schema_prefix();
+    let sql = format!(
+        "SELECT s.id, s.name, COALESCE(v.version_no, 0) \
+         FROM {p}mcp_service s \
+         LEFT JOIN {p}mcp_version v ON v.id = s.default_version_id AND v.deleted = 0 \
+         WHERE s.deleted = 0 AND s.connection_mode = 'local' ORDER BY s.id ASC"
+    );
+    let rows: Vec<(i64, String, i32)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .fetch_all(&pool)
+        .await
+        .map_err(|err| format!("查询本地 MCP 服务失败: {err}"))?;
+
+    let mut removed = 0u64;
+    for (id, name, default_version_no) in rows {
+        if runtime::is_running(id).await {
+            continue;
+        }
+        let Ok(dir) = runtime::service_dir(&name) else {
+            continue;
+        };
+        let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
+            continue;
+        };
+        loop {
+            let entry = match entries.next_entry().await {
+                Ok(Some(entry)) => entry,
+                Ok(None) => break,
+                Err(err) => {
+                    warn!(mcp_id = id, path = %dir.display(), error = %err, "读取服务缓存目录失败");
+                    break;
+                }
+            };
+            let is_dir = entry
+                .file_type()
+                .await
+                .map(|kind| kind.is_dir())
+                .unwrap_or(false);
+            if !is_dir {
+                continue;
+            }
+            let file_name = entry.file_name();
+            let Some(dir_name) = file_name.to_str() else {
+                continue;
+            };
+            let Some(version_no) = runtime::parse_version_dir_name(dir_name) else {
+                continue;
+            };
+            if version_no == default_version_no {
+                continue;
+            }
+            let path = entry.path();
+            match tokio::fs::remove_dir_all(&path).await {
+                Ok(()) => {
+                    removed += 1;
+                    info!(
+                        mcp_id = id,
+                        version_no,
+                        path = %path.display(),
+                        "已清理非默认版本缓存"
+                    );
+                }
+                Err(err) => warn!(
+                    mcp_id = id,
+                    version_no,
+                    path = %path.display(),
+                    error = %err,
+                    "清理非默认版本缓存失败（忽略）"
+                ),
+            }
+        }
+    }
+    Ok(removed)
 }
 
 // ======================== 服务变量 ========================
