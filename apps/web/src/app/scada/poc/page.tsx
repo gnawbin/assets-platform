@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Layout from '@/components/Layout';
 import { Alert, Badge, Button, Card, Group, List, Stack, Text, Title } from '@mantine/core';
 import { IconBraces, IconPlayerPlay, IconRefresh, IconTrash } from '@tabler/icons-react';
@@ -61,7 +61,7 @@ const SAMPLE_GRAPH: Meta2dData = {
 
 export default function ScadaPocPage() {
     const canvasRef = useRef<ScadaCanvasHandle | null>(null);
-    const mountedAtRef = useRef<number>(Date.now());
+    const mountedAtRef = useRef<number | null>(null);
     const [mode, setMode] = useState<ScadaCanvasMode>('edit');
     const [canvasKey, setCanvasKey] = useState(0);
     const [ready, setReady] = useState(false);
@@ -71,12 +71,23 @@ export default function ScadaPocPage() {
     const [output, setOutput] = useState('');
     const [initMs, setInitMs] = useState<number | null>(null);
 
+    useEffect(() => {
+        // 记录页面挂载起始时间（effect 内允许调用 Date.now()，避免渲染阶段触发 react-hooks impure 规则）
+        if (mountedAtRef.current === null) {
+            mountedAtRef.current = Date.now();
+        }
+    }, []);
+
     const handleReady = useCallback((next: ScadaCanvasApi) => {
+        const now = Date.now();
+        if (mountedAtRef.current === null) {
+            mountedAtRef.current = now;
+        }
         setApi(next);
         setReady(true);
         setError(null);
-        setInitMs(Date.now() - mountedAtRef.current);
-        setEvents((prev) => [{ type: 'ready', at: Date.now() }, ...prev].slice(0, 30));
+        setInitMs(now - mountedAtRef.current);
+        setEvents((prev) => [{ type: 'ready', at: now }, ...prev].slice(0, 30));
     }, []);
     const handleEvent = useCallback((evt: ScadaCanvasEvent) => {
         setEvents((prev) => [evt, ...prev].slice(0, 30));
@@ -131,7 +142,7 @@ export default function ScadaPocPage() {
                         <List.Item>B3/B4 模式：`Mode.Edit=1` / `Mode.Run=0`，`setMode(mode)`；只读由 `Mode.Run` 控制交互。</List.Item>
                         <List.Item>B5/B6/B8：`find/findOne`、`setValue`、`resize()`、`fitView()`；事件 `on/off`（mitt：opened/loaded/active/patch/valueUpdate/translate）。</List.Item>
                         <List.Item>B7 自定义图元：顶层未导出 `registerPen`；使用实例方法 `registerElement([])`（DOM 图元）或 `register(filePath)`；内部 SVG draw 注册器 `registerSvgDraws` 未从包入口导出。</List.Item>
-                        <List.Item>B9/B10：Worker 通过 `new Worker(new URL('./workers/...', import.meta.url), &#123; type: &apos;module&apos; &#125;)` 创建；需在 Next/Turbopack 打包验证静态资源。</List.Item>
+                        <List.Item>B9/B10：Worker 通过 `new Worker(new URL(&apos;./workers/...&apos;, import.meta.url), &#123; type: &apos;module&apos; &#125;)` 创建；需在 Next/Turbopack 打包验证静态资源。</List.Item>
                     </List>
                 </Alert>
                 {error && <Alert color="red" title="Meta2d 加载/运行失败"><Text size="sm">{error}</Text></Alert>}

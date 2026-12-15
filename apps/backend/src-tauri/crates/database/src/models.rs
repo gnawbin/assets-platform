@@ -1458,6 +1458,7 @@ pub struct OpsDesktopTarget {
     #[serde(skip)]
     pub auth_config_enc: Option<String>,
     pub credential_hint: Option<String>, //凭证提示（绝不含明文）
+    
     pub view_only: i16,                  //1=前端强制只读（服务端字节透明，不强制）
     pub max_sessions: i32,               //单目标并发上限
     pub connect_timeout_secs: i32,       //连接超时（秒）
