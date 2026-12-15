@@ -1,0 +1,20 @@
+[package]
+edition = "2024"
+name = "edgectrl-client"
+version = "0.1.0"
+description = "EdgeCtrl HTTP /api/v1 契约客户端（零数据库，供 service 层使用）"
+
+[lints]
+workspace = true
+
+# 依赖版本统一来自根 Cargo.toml [workspace.dependencies]
+[dependencies]
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+utils.workspace = true
+
+[dev-dependencies]
+tokio = {workspace = true, features = ["macros", "rt"]}

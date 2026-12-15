@@ -510,6 +510,7 @@ dependencies = [
  "base64 0.23.1",
  "dashmap",
  "database",
+ "edgectrl-client",
  "engine",
  "futures",
  "jsonwebtoken",
@@ -4167,6 +4168,18 @@ dependencies = [
  "signature",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "edgectrl-client"
+version = "0.1.0"
+dependencies = [
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "utils",
 ]
 
 [[package]]
@@ -11662,6 +11675,7 @@ dependencies = [
  "chrono",
  "dashmap",
  "database",
+ "edgectrl-client",
  "futures",
  "jsonwebtoken",
  "llm",
@@ -11676,6 +11690,7 @@ dependencies = [
  "remote-shell",
  "reqwest 0.13.5",
  "retrieval",
+ "rust_decimal",
  "sandbox",
  "sandbox-cube",
  "sandbox-openshell",

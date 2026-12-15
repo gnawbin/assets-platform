@@ -17,6 +17,25 @@ pub mod mcp_service;
 pub mod numbering_service;
 pub mod oauth_service;
 pub mod ops_service;
+// SCADA 组态模块基础数据（通道/设备/点位/边缘节点）
+pub mod scada_service;
+// SCADA ↔ EdgeCtrl 配置同步（快照/apply/同步日志）
+pub mod scada_edge_sync;
+// SCADA 运行时缓存（PointCache）与 ingest 推送接收
+pub mod scada_runtime;
+pub mod scada_ingest_service;
+// SCADA OPC UA 代理（调用 EdgeCtrl /api/v1/opcua/*）
+pub mod scada_opcua_proxy_service;
+// SCADA 编排 v1：定义/发布/版本/回滚/执行镜像
+pub mod scada_orchestration_service;
+// SCADA 反向控制：四道闸门 + points/write 代理 + 审计
+pub mod scada_control_service;
+// SCADA 告警查询（scada_edge_alarm）
+pub mod scada_alarm_service;
+// SCADA 心跳超时离线判定后台任务
+pub mod scada_health_service;
+// SCADA 后台维护清理（保留期）
+pub mod scada_maintenance_service;
 pub mod process_service;
 pub mod rag_service;
 pub mod register_service;

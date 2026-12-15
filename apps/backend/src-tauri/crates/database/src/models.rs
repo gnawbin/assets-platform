@@ -1666,3 +1666,395 @@ pub struct SysOauthClient {
     pub updated_by: Option<i64>,
     pub updated_at: Option<DateTime<Utc>>,
 }
+
+// ============================================================================
+// SCADA 组态模块模型（对应迁移 sql/tenant_scada_migration.sql）
+// 约定：Snowflake BIGINT 序列化为字符串；时间 Option<DateTime<Utc>>；JSONB 用 serde_json::Value
+// ============================================================================
+
+/// SCADA 边缘节点（EdgeCtrl）
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ScadaEdge {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    pub edge_code: String,
+    pub edge_name: String,
+    pub base_url: String,
+    #[serde(skip_serializing)]
+    pub edge_token_enc: Option<String>,
+    pub tls_verify: Option<i16>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub api_key_id: Option<i64>,
+    pub enabled: Option<i16>,
+    pub active_version: Option<i64>,
+    pub checksum: Option<String>,
+    pub runtime_status: Option<String>,
+    pub last_heartbeat_at: Option<DateTime<Utc>>,
+    pub last_seq: Option<i64>,
+    pub last_error: Option<String>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub created_by: Option<i64>,
+    pub created_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub updated_by: Option<i64>,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub deleted: Option<i16>,
+}
+
+/// SCADA 逻辑通道
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ScadaChannel {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    pub channel_code: String,
+    pub channel_name: String,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub edge_id: i64,
+    pub bus_type: String,
+    pub hardware_path: String,
+    pub baudrate: Option<i32>,
+    pub data_bits: Option<i16>,
+    pub parity: Option<String>,
+    pub stop_bits: Option<i16>,
+    pub cycle_us: Option<i32>,
+    pub terminal_resistor: Option<i16>,
+    pub protocol_config: Option<serde_json::Value>,
+    pub auth_type: Option<String>,
+    #[serde(skip_serializing)]
+    pub auth_config_enc: Option<String>,
+    pub credential_hint: Option<String>,
+    pub enabled: Option<i16>,
+    pub revision: Option<i64>,
+    pub deleted: Option<i16>,
+    pub deleted_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub created_by: Option<i64>,
+    pub created_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub updated_by: Option<i64>,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+/// SCADA 设备
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ScadaDevice {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    pub device_code: String,
+    pub device_name: String,
+    pub device_type: String,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub edge_id: i64,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub channel_id: i64,
+    pub protocol_config: Option<serde_json::Value>,
+    pub poll_interval_ms: Option<i32>,
+    pub timeout_ms: Option<i32>,
+    pub retry_count: Option<i16>,
+    pub write_enabled: Option<i16>,
+    pub enabled: Option<i16>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub asset_id: Option<i64>,
+    pub status: Option<String>,
+    pub last_online_at: Option<DateTime<Utc>>,
+    pub last_offline_at: Option<DateTime<Utc>>,
+    pub last_collect_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub revision: Option<i64>,
+    pub deleted: Option<i16>,
+    pub deleted_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub created_by: Option<i64>,
+    pub created_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub updated_by: Option<i64>,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+/// SCADA 点位
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ScadaPoint {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub device_id: i64,
+    pub point_key: String,
+    pub point_name: String,
+    pub address: String,
+    pub address_meta: Option<serde_json::Value>,
+    pub data_type: String,
+    pub quantity: Option<i16>,
+    pub access: Option<String>,
+    pub scale: Option<rust_decimal::Decimal>,
+    pub offset: Option<rust_decimal::Decimal>,
+    pub min_value: Option<rust_decimal::Decimal>,
+    pub max_value: Option<rust_decimal::Decimal>,
+    pub deadband: Option<rust_decimal::Decimal>,
+    pub unit: Option<String>,
+    pub precision: Option<i16>,
+    pub poll_interval_ms: Option<i32>,
+    pub enabled: Option<i16>,
+    pub description: Option<String>,
+    pub revision: Option<i64>,
+    pub deleted: Option<i16>,
+    pub deleted_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub created_by: Option<i64>,
+    pub created_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub updated_by: Option<i64>,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+/// SCADA 组态画面
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ScadaScreen {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    pub screen_code: String,
+    pub screen_name: String,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub graph_json: Option<serde_json::Value>,
+    pub bindings_json: Option<serde_json::Value>,
+    pub status: Option<String>,
+    pub current_version: Option<i32>,
+    pub published_version: Option<i32>,
+    pub published_at: Option<DateTime<Utc>>,
+    pub description: Option<String>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub created_by: Option<i64>,
+    pub created_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub updated_by: Option<i64>,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub deleted: Option<i16>,
+}
+
+/// SCADA 组态画面发布版本
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ScadaScreenVersion {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub screen_id: i64,
+    pub version_no: i32,
+    pub graph_json: serde_json::Value,
+    pub bindings_json: serde_json::Value,
+    pub change_note: Option<String>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub published_by: Option<i64>,
+    pub published_at: Option<DateTime<Utc>>,
+}
+
+/// SCADA 点位最新值快照（首屏兜底）
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ScadaPointSnapshot {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub point_id: i64,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub device_id: i64,
+    pub value_text: Option<String>,
+    pub value_num: Option<f64>,
+    pub value_bool: Option<bool>,
+    pub raw_value: Option<String>,
+    pub quality: Option<String>,
+    pub collected_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+/// SCADA 反向控制审计
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ScadaCommandLog {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub screen_id: Option<i64>,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub device_id: i64,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub point_id: i64,
+    pub point_key: Option<String>,
+    pub action: Option<String>,
+    pub request_value: Option<serde_json::Value>,
+    pub request_value_text: Option<String>,
+    pub result: Option<String>,
+    pub error_message: Option<String>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub operator_id: Option<i64>,
+    pub operator_name: Option<String>,
+    pub client_ip: Option<String>,
+    pub trace_id: Option<String>,
+    pub client_request_id: Option<String>,
+    pub requested_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub created_at: Option<DateTime<Utc>>,
+    pub edge_task_id: Option<String>,
+    pub source: Option<String>,
+}
+
+/// SCADA 编排定义
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ScadaOrchestration {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    pub orch_code: String,
+    pub orch_name: String,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub edge_id: i64,
+    pub description: Option<String>,
+    pub graph_json: Option<serde_json::Value>,
+    pub draft_definition_json: Option<serde_json::Value>,
+    pub status: Option<String>,
+    pub current_version: Option<i32>,
+    pub published_version: Option<i32>,
+    pub published_at: Option<DateTime<Utc>>,
+    pub enabled: Option<i16>,
+    pub revision: Option<i64>,
+    pub deleted: Option<i16>,
+    pub deleted_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub created_by: Option<i64>,
+    pub created_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub updated_by: Option<i64>,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+/// SCADA 编排定义发布版本
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ScadaOrchestrationVersion {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub orchestration_id: i64,
+    pub version_no: i32,
+    pub ir_version: Option<String>,
+    pub graph_json: Option<serde_json::Value>,
+    pub definition_json: serde_json::Value,
+    pub definition_hash: String,
+    pub change_note: Option<String>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub published_by: Option<i64>,
+    pub published_at: Option<DateTime<Utc>>,
+}
+/// SCADA 编排执行镜像
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ScadaOrchestrationRun {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub edge_id: i64,
+    pub task_id: String,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub orchestration_id: Option<i64>,
+    pub orchestration_code: String,
+    pub definition_version: Option<i32>,
+    pub definition_hash: Option<String>,
+    pub status: Option<String>,
+    pub params_json: Option<serde_json::Value>,
+    pub trigger_type: Option<String>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub triggered_by: Option<i64>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub error: Option<String>,
+    pub created_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+/// SCADA 编排执行步骤镜像
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ScadaOrchestrationRunStep {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub run_id: i64,
+    pub step_id: String,
+    pub step_index: Option<i32>,
+    pub step_type: String,
+    pub status: String,
+    pub input_json: Option<serde_json::Value>,
+    pub output_json: Option<serde_json::Value>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub error: Option<String>,
+}
+
+/// SCADA 编排执行事件审计
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ScadaOrchestrationRunEvent {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub run_id: i64,
+    pub event_id: String,
+    pub seq: Option<i64>,
+    pub event_type: String,
+    pub payload: Option<serde_json::Value>,
+    pub ts: Option<DateTime<Utc>>,
+}
+
+/// SCADA EdgeCtrl 配置同步日志
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ScadaEdgeSyncLog {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub edge_id: i64,
+    pub request_id: String,
+    pub base_version: Option<i64>,
+    pub applied_version: Option<i64>,
+    pub checksum: Option<String>,
+    pub section_checksums: Option<serde_json::Value>,
+    pub runtime_status: Option<String>,
+    pub snapshot_json: Option<serde_json::Value>,
+    pub status: String,
+    pub error: Option<String>,
+    pub created_at: Option<DateTime<Utc>>,
+}
+
+/// SCADA 推送批次幂等记录
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ScadaEdgeIngestBatch {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub edge_id: i64,
+    pub batch_id: String,
+    pub seq: Option<i64>,
+    pub item_count: Option<i32>,
+    pub received_at: Option<DateTime<Utc>>,
+}
+
+/// SCADA 告警记录（由 EdgeCtrl 推送）
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ScadaEdgeAlarm {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub edge_id: i64,
+    pub event_id: String,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub device_id: Option<i64>,
+    #[serde(serialize_with = "opt_i64_to_string", deserialize_with = "opt_i64_from_string")]
+    pub point_id: Option<i64>,
+    pub level: String,
+    pub message: Option<String>,
+    pub state: Option<String>,
+    pub occurred_at: Option<DateTime<Utc>>,
+    pub recovered_at: Option<DateTime<Utc>>,
+    pub created_at: Option<DateTime<Utc>>,
+}
+
+/// SCADA OPC UA 地址空间树灾备备份
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct ScadaEdgeOpcuaBackup {
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub id: i64,
+    #[serde(serialize_with = "i64_to_string", deserialize_with = "i64_from_string")]
+    pub edge_id: i64,
+    pub backup_checksum: String,
+    pub tree_json: serde_json::Value,
+    pub exported_at: Option<DateTime<Utc>>,
+    pub created_at: Option<DateTime<Utc>>,
+}

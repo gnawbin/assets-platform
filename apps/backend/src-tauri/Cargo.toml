@@ -87,6 +87,7 @@ task-queue = {path = "crates/task-queue"}
 # MCP 资产治理：协议契约 + JSON-RPC 信封 + 固定规范/静态校验（零 HTTP、零数据库）。
 # 传输与进程托管在 P1/P2 落地，见 docs/MCP资产治理/MCP资产化治理平台设计方案.md
 mcp = {path = "crates/mcp"}
+edgectrl-client = {path = "crates/edgectrl-client"}
 
 # ---- 序列化 ----
 chrono = {version = "0.4.45", default-features = false, features = ["serde"]}

@@ -26,6 +26,12 @@ pub mod oauth_error;
 pub mod oauth_routes;
 pub mod oauth_session;
 pub mod ops_routes;
+pub mod scada_routes;
+pub mod scada_ingest_routes;
+pub mod scada_opcua_routes;
+pub mod scada_orchestration_routes;
+pub mod scada_control_routes;
+pub mod scada_alarm_routes;
 pub mod process_routes;
 pub mod register_routes;
 pub mod response;
@@ -188,6 +194,12 @@ pub async fn start_http_server_with(
 
     // ===== SSH 主机监控后台采集（内存 / 磁盘 / 系统 / 进程 + 趋势落库）=====
     service::ssh_monitor_service::spawn_monitor_worker();
+
+    // ===== SCADA 心跳超时离线判定（离线边缘及其设备标记 offline）=====
+    service::scada_health_service::spawn_heartbeat_watchdog();
+
+    // ===== SCADA 后台维护清理（ingest 批次 / 同步日志 / 已恢复告警保留期）=====
+    service::scada_maintenance_service::spawn_maintenance_worker();
 
     // ===== 容器终端会话空闲回收（仅 OPS_CONTAINER_EXEC_ENABLED=true 时生效）=====
     service::container_exec_service::spawn_idle_reaper();
@@ -885,6 +897,60 @@ fn create_router(pool: sqlx::PgPool) -> Router {
         .route("/api/ops/connections/{id}/collect", post(ops_routes::collect_now))
         .route("/api/ops/links", get(ops_routes::list_links))
         .route("/api/ops/links/{linkId}/bind", post(ops_routes::bind_link))
+        // SCADA 组态模块（Phase 1 基础数据）
+        .route("/api/scada/edges", get(scada_routes::list_edges))
+        .route("/api/scada/edges", post(scada_routes::create_edge))
+        .route("/api/scada/edges/ingest/batch", post(scada_ingest_routes::ingest_batch))
+        .route("/api/scada/edges/{id}", get(scada_routes::get_edge))
+        .route("/api/scada/edges/{id}", put(scada_routes::update_edge))
+        .route("/api/scada/edges/{id}", delete(scada_routes::delete_edge))
+        .route("/api/scada/edges/{id}/test", post(scada_routes::test_edge))
+        .route("/api/scada/edges/{id}/sync", post(scada_routes::sync_edge))
+        // SCADA OPC UA 代理（EdgeCtrl HTTP）
+        .route("/api/scada/edges/{edgeId}/opcua/tree", get(scada_opcua_routes::get_tree))
+        .route("/api/scada/edges/{edgeId}/opcua/nodes", post(scada_opcua_routes::create_node))
+        .route("/api/scada/edges/{edgeId}/opcua/nodes/{nodeId}", put(scada_opcua_routes::update_node))
+        .route("/api/scada/edges/{edgeId}/opcua/nodes/{nodeId}", delete(scada_opcua_routes::delete_node))
+        .route("/api/scada/edges/{edgeId}/opcua/mappings", get(scada_opcua_routes::list_mappings))
+        .route("/api/scada/edges/{edgeId}/opcua/mappings", post(scada_opcua_routes::create_mapping))
+        .route("/api/scada/edges/{edgeId}/opcua/mappings/{mappingId}", put(scada_opcua_routes::update_mapping))
+        .route("/api/scada/edges/{edgeId}/opcua/mappings/{mappingId}", delete(scada_opcua_routes::delete_mapping))
+        .route("/api/scada/edges/{edgeId}/opcua/browse", post(scada_opcua_routes::browse_remote))
+        .route("/api/scada/edges/{edgeId}/opcua/export", post(scada_opcua_routes::export_backup))
+        .route("/api/scada/edges/{edgeId}/opcua/import", post(scada_opcua_routes::import_tree))
+        // SCADA 编排 v1（定义/发布/执行/记录）
+        .route("/api/scada/orchestrations", get(scada_orchestration_routes::list_orchestrations))
+        .route("/api/scada/orchestrations", post(scada_orchestration_routes::create_orchestration))
+        .route("/api/scada/orchestrations/runs", get(scada_orchestration_routes::list_runs))
+        .route("/api/scada/orchestrations/runs/{taskId}", get(scada_orchestration_routes::get_run))
+        .route("/api/scada/orchestrations/runs/{taskId}/cancel", post(scada_orchestration_routes::cancel_run))
+        .route("/api/scada/orchestrations/{id}", get(scada_orchestration_routes::get_orchestration))
+        .route("/api/scada/orchestrations/{id}", put(scada_orchestration_routes::update_orchestration))
+        .route("/api/scada/orchestrations/{id}", delete(scada_orchestration_routes::delete_orchestration))
+        .route("/api/scada/orchestrations/{id}/publish", post(scada_orchestration_routes::publish_orchestration))
+        .route("/api/scada/orchestrations/{id}/versions", get(scada_orchestration_routes::list_versions))
+        .route("/api/scada/orchestrations/{id}/rollback", post(scada_orchestration_routes::rollback_orchestration))
+        .route("/api/scada/orchestrations/{id}/execute", post(scada_orchestration_routes::execute_orchestration))
+        // SCADA 反向控制（四道闸门 + EdgeCtrl points/write + 审计）
+        .route("/api/scada/actions", post(scada_control_routes::create_action))
+        .route("/api/scada/actions", get(scada_control_routes::list_actions))
+.route("/api/scada/alarms", get(scada_alarm_routes::list_alarms))
+        .route("/api/scada/channels", get(scada_routes::list_channels))
+        .route("/api/scada/channels", post(scada_routes::create_channel))
+        .route("/api/scada/channels/{id}", get(scada_routes::get_channel))
+        .route("/api/scada/channels/{id}", put(scada_routes::update_channel))
+        .route("/api/scada/channels/{id}", delete(scada_routes::delete_channel))
+        .route("/api/scada/devices", get(scada_routes::list_devices))
+        .route("/api/scada/devices", post(scada_routes::create_device))
+        .route("/api/scada/devices/{id}", get(scada_routes::get_device))
+        .route("/api/scada/devices/{id}", put(scada_routes::update_device))
+        .route("/api/scada/devices/{id}", delete(scada_routes::delete_device))
+        .route("/api/scada/devices/{deviceId}/points", get(scada_routes::list_points))
+        .route("/api/scada/points", post(scada_routes::create_point))
+        .route("/api/scada/points/live", get(scada_ingest_routes::point_live))
+        .route("/api/scada/points/{id}", get(scada_routes::get_point))
+        .route("/api/scada/points/{id}", put(scada_routes::update_point))
+        .route("/api/scada/points/{id}", delete(scada_routes::delete_point))
         // 容器日志 / 性能（只读）；终端开会话与 WS 需要票据状态，在 build_router 里单独装配
         .route(
             "/api/ops/connections/{connectionId}/containers/{container}/logs",

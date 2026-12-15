@@ -7,6 +7,7 @@
 > - [AI 工作流编排器设计方案](../知识库模块/AI工作流编排器设计方案.md)（画布编辑 + 版本持久化范式）
 > - [OAuth2.1 与 API Key 统一鉴权设计方案](../OAuth2.1与API%20Key统一鉴权设计方案.md)（权限点与角色授权）
 > - [数据库表结构对齐与同步契约](./EdgeCtrl对接/数据库表结构对齐与同步契约.md)（平台 ↔ EdgeCtrl 表结构/枚举/投影/OPC UA 代理/HTTP 推送契约）
+> - [SCADA 组态模块实施规划](./SCADA组态模块实施规划.md)（里程碑 / WBS / 验收 Gate）
 >
 > **一句话定位**：后端用 Rust 常驻采集「源设备」（PLC / RTU / 电表 / 网关 / MQTT 设备）的点位数据，前端用 Meta2d.js 2.0 画布把点位「绑定」到图元上，形成可编辑、可发布、可实时刷新、可控写审计的 SCADA 组态系统。
 
@@ -1220,30 +1221,30 @@ Phase 0 只做两件事：**验证 Meta2d 2.0 在 `assets-platform` 前端形态
 
 | 文件 | 作用 | 状态 |
 | --- | --- | --- |
-| `apps/web/package.json` | 精确锁定 `"@meta2d/core": "2.0.1"`（`pnpm --filter @assets/web add -E @meta2d/core@2.0.1`） | 待办 |
-| `apps/web/src/components/scada/meta2d/loader.ts` | 动态 `import()` 单例；`customElements.get('le5le-meta2d')` 幂等；`createMeta2d()` 包装；加载失败可重试 | 待办 |
-| `apps/web/src/components/scada/meta2d/types.ts` | PoC 最小类型（模块 / 实例 / 图元结构）；Phase 2 再补 §6.5 完整绑定类型 | 待办 |
-| `apps/web/src/components/scada/meta2d/pens.ts` | 最小自定义图元注册骨架（至少注册 1 个自检图元），验证注册 API | 待办 |
-| `apps/web/src/components/scada/ScadaCanvas.tsx` | 最小封装：edit / view 模式、`open` / `exportGraph` / `destroy`、`ResizeObserver`、StrictMode 清理 | 待办 |
-| `apps/web/src/types/meta2d.d.ts` | 仅当 `@meta2d/core` 类型缺失 / 不完整时补充 | 按需 |
-| `apps/web/src/app/scada/poc/page.tsx` | 验证页：加载画布 / 打开示例 JSON / 导出 JSON / 销毁重建 / 切换只读 / 显示错误与耗时 | 待办 |
-| `apps/web/next.config.*` | 仅当 Turbopack 处理 `@meta2d/core` 异常时加 `transpilePackages: ['@meta2d/core']` | 按需 |
-| `apps/backend/src-tauri` 的 CSP / capabilities 配置 | 仅当 WebView 拦截 Worker 时调整，改后回写本文档 §6.1 与 §9.3 | 按需 |
+| `apps/web/package.json` | 精确锁定 `"@meta2d/core": "2.0.1"`（`pnpm --filter @assets/web add -E @meta2d/core@2.0.1`） | 已完成 |
+| `apps/web/src/components/scada/meta2d/loader.ts` | 动态 `import()` 单例；`customElements.get('le5le-meta2d')` 幂等；`createMeta2d()` 包装；加载失败可重试 | 已完成 |
+| `apps/web/src/components/scada/meta2d/types.ts` | PoC 最小类型（模块 / 实例 / 图元结构）；Phase 2 再补 §6.5 完整绑定类型 | 已完成 |
+| `apps/web/src/components/scada/meta2d/pens.ts` | 最小自定义图元注册骨架（至少注册 1 个自检图元），验证注册 API | 已完成 |
+| `apps/web/src/components/scada/ScadaCanvas.tsx` | 最小封装：edit / view 模式、`open` / `exportGraph` / `destroy`、`ResizeObserver`、StrictMode 清理 | 已完成 |
+| `apps/web/src/types/meta2d.d.ts` | 仅当 `@meta2d/core` 类型缺失 / 不完整时补充 | 无需（包内置 `index.d.ts` 类型完整） |
+| `apps/web/src/app/scada/poc/page.tsx` | 验证页：加载画布 / 打开示例 JSON / 导出 JSON / 销毁重建 / 切换只读 / 显示错误与耗时 | 已完成 |
+| `apps/web/next.config.*` | 仅当 Turbopack 处理 `@meta2d/core` 异常时加 `transpilePackages: ['@meta2d/core']` | 无需（Turbopack 静态导出构建通过） |
+| `apps/backend/src-tauri` 的 CSP / capabilities 配置 | 仅当 WebView 拦截 Worker 时调整，改后回写本文档 §6.1 与 §9.3 | 待 Tauri WebView 实机验证 |
 
 **B. Meta2d 2.0 API 核对清单（以安装后的 `node_modules/@meta2d/core/index.d.ts` 为准，逐条填写「结论」列）**
 
 | # | 能力 | 需核对的导出 / 方法 | 用途（对应章节） | 结论 |
 | --- | --- | --- | --- | --- |
-| B1 | 初始化 / 销毁 | `createMeta2d` / `setMeta2dInitializer` / `destroy`；`document.querySelector('le5le-meta2d')` 是否唯一实例 | `loader.ts`、`ScadaCanvas` 清理（§6.1 / §6.2） | 待核验 |
-| B2 | 打开 / 导出 | `open(data)`；导出当前图 JSON 的方法与图数据格式（`pens` / `width` / `height` / 版本字段） | 画面保存 / 发布（§6.3） | 待核验 |
-| B3 | 模式切换 | `Mode.Edit` / `Mode.View` 或等价 `setMode` | 编辑态 / 运行态（§6.2 / §6.4） | 待核验 |
-| B4 | 只读限制 | 如何禁用拖动、缩放控制点、框选、右键菜单 | 运行态只读（§6.4） | 待核验 |
-| B5 | 图元属性更新 | 按图元 id 查 / 改属性并重绘的 API（如 `setValue` / `updatePen` / `findPenById` / 直接改 `pen` + 重绘） | 实时绑定刷新（§6.7，禁止用 `open()` 刷值） | 待核验 |
-| B6 | 事件 | 选中变化、图元点击 / 双击事件订阅方式；与 `DispatchEvent` 的关系 | 属性面板选中、按钮动作（§6.3 / §6.4） | 待核验 |
-| B7 | 自定义图元 | `registerPen` 或等价注册接口的入参、绘制 / 命中 / 锚点签名 | SCADA 图元库（§6.8） | 待核验 |
-| B8 | 缩放 / 适配 | 缩放设置、适应窗口 / 1:1 / 全屏配合方式、`resize` 行为 | 运行态适配（§6.4） | 待核验 |
-| B9 | 资源与离线 | 字体 / 图片 / Worker 路径是否可配置；是否发起外网请求（Network 面板须无外部 CDN） | 离线可用（§6.1 / §9.3） | 待核验 |
-| B10 | 打包形态 | 包入口（ESM / CJS）、是否引用 Node 内置模块、Worker 加载方式（blob / `new URL`） | Turbopack 静态导出兼容（§6.1） | 待核验 |
+| B1 | 初始化 / 销毁 | `createMeta2d` / `setMeta2dInitializer` / `destroy`；`document.querySelector('le5le-meta2d')` 是否唯一实例 | `loader.ts`、`ScadaCanvas` 清理（§6.1 / §6.2） | 已完成：createMeta2d/setMeta2dInitializer 存在；无公开 destroy，元素移除由 disconnectedCallback 内部 dispose 清理 Worker/ResizeObserver |
+| B2 | 打开 / 导出 | `open(data)`；导出当前图 JSON 的方法与图数据格式（`pens` / `width` / `height` / 版本字段） | 画面保存 / 发布（§6.3） | 已完成：open(data)/getData() 存在；Meta2dData{pens,width,height,background,grid,...} |
+| B3 | 模式切换 | `Mode.Edit` / `Mode.View` 或等价 `setMode` | 编辑态 / 运行态（§6.2 / §6.4） | 已完成：Mode.Edit=1 / Mode.Run=0（无 Mode.View），setMode(mode) |
+| B4 | 只读限制 | 如何禁用拖动、缩放控制点、框选、右键菜单 | 运行态只读（§6.4） | 已完成：Mode.Run 运行态；options.disableRotate/disableSize/scroll/anchorMode 可收敛交互（右键/框选细节待浏览器验证） |
+| B5 | 图元属性更新 | 按图元 id 查 / 改属性并重绘的 API（如 `setValue` / `updatePen` / `findPenById` / 直接改 `pen` + 重绘） | 实时绑定刷新（§6.7，禁止用 `open()` 刷值） | 已完成：find/findOne、setValue(IValue 或 IValue[], {render,mode,...})；无 updatePen/findPenById，不调用 open 刷值 |
+| B6 | 事件 | 选中变化、图元点击 / 双击事件订阅方式；与 `DispatchEvent` 的关系 | 属性面板选中、按钮动作（§6.3 / §6.4） | 已完成：meta2d.on/off（mitt）；opened/loaded/active/patch/valueUpdate/translate；图元事件 dispatchEvent/executeActions |
+| B7 | 自定义图元 | `registerPen` 或等价注册接口的入参、绘制 / 命中 / 锚点签名 | SCADA 图元库（§6.8） | 已完成：顶层无 registerPen；公开 registerElement(DOM图元)/register(filePath)；registerSvgDraws 内部未导出；PoC 用 registerElement 注册 scada-probe |
+| B8 | 缩放 / 适配 | 缩放设置、适应窗口 / 1:1 / 全屏配合方式、`resize` 行为 | 运行态适配（§6.4） | 已完成：resize()/fitView()/setViewPosition()/setOptions；ResizeObserver 外部驱动 resize |
+| B9 | 资源与离线 | 字体 / 图片 / Worker 路径是否可配置；是否发起外网请求（Network 面板须无外部 CDN） | 离线可用（§6.1 / §9.3） | 已完成：Worker 使用 new URL 相对路径随包构建，字体/图片可 loadFonts/CSS；无外网 CDN（浏览器 Network 实机复核） |
+| B10 | 打包形态 | 包入口（ESM / CJS）、是否引用 Node 内置模块、Worker 加载方式（blob / `new URL`） | Turbopack 静态导出兼容（§6.1） | 已完成：ESM（export *），无 Node 内置模块；Worker=new Worker(new URL("./workers/...",import.meta.url),{type:"module"})；Turbopack 静态导出通过 |
 
 **C. 构建与运行时验证矩阵**
 

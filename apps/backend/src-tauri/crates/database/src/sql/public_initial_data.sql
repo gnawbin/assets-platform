@@ -4553,3 +4553,151 @@ UPDATE public.sys_menu
 SET visible = true, updated_at = NOW()
 WHERE id = 71 AND visible = false;
 
+-- ==============================
+-- SCADA 组态模块（Phase 1：基础数据：边缘节点/通道/设备/点位）
+-- 页面尚未上线，菜单 visible=false；页面落地后 UPDATE 翻真。
+-- ==============================
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 9, 'SCADA 组态', NULL, '/scada', NULL, 'IconDashboard', 9, false, NULL, 1, false, NULL, NULL, NULL, 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 9);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 72, '源设备', '9', '/scada/devices', '/scada/devices/page', 'IconServer', 1, false, 'scada:device:list', 2, false, 'get_scada_devices', 'GET', '/api/scada/devices', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 72);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 74, '数据点', '9', '/scada/points', '/scada/points/page', 'IconStack2', 2, false, 'scada:point:list', 2, false, 'get_scada_points', 'GET', '/api/scada/devices/{deviceId}/points', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 74);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 75, '边缘节点', '9', '/scada/edges', '/scada/edges/page', 'IconPuzzle', 3, false, 'scada:edge:list', 2, false, 'get_scada_edges', 'GET', '/api/scada/edges', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 75);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 330, '新增设备', 72, NULL, NULL, NULL, 1, true, 'scada:device:create', 3, true, 'create_scada_device', 'POST', '/api/scada/devices', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 330);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 331, '编辑设备', 72, NULL, NULL, NULL, 2, true, 'scada:device:update', 3, true, 'update_scada_device', 'PUT', '/api/scada/devices/{id}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 331);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 332, '删除设备', 72, NULL, NULL, NULL, 3, true, 'scada:device:delete', 3, true, 'delete_scada_device', 'DELETE', '/api/scada/devices/{id}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 332);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 333, '新增通道', 72, NULL, NULL, NULL, 4, true, 'scada:device:create', 3, true, 'create_scada_channel', 'POST', '/api/scada/channels', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 333);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 334, '编辑通道', 72, NULL, NULL, NULL, 5, true, 'scada:device:update', 3, true, 'update_scada_channel', 'PUT', '/api/scada/channels/{id}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 334);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 335, '删除通道', 72, NULL, NULL, NULL, 6, true, 'scada:device:delete', 3, true, 'delete_scada_channel', 'DELETE', '/api/scada/channels/{id}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 335);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 336, '新增点位', 74, NULL, NULL, NULL, 1, true, 'scada:point:create', 3, true, 'create_scada_point', 'POST', '/api/scada/points', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 336);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 337, '编辑点位', 74, NULL, NULL, NULL, 2, true, 'scada:point:update', 3, true, 'update_scada_point', 'PUT', '/api/scada/points/{id}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 337);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 338, '删除点位', 74, NULL, NULL, NULL, 3, true, 'scada:point:delete', 3, true, 'delete_scada_point', 'DELETE', '/api/scada/points/{id}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 338);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 339, '新增边缘节点', 75, NULL, NULL, NULL, 1, true, 'scada:edge:create', 3, true, 'create_scada_edge', 'POST', '/api/scada/edges', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 339);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 340, '编辑边缘节点', 75, NULL, NULL, NULL, 2, true, 'scada:edge:update', 3, true, 'update_scada_edge', 'PUT', '/api/scada/edges/{id}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 340);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 341, '删除边缘节点', 75, NULL, NULL, NULL, 3, true, 'scada:edge:delete', 3, true, 'delete_scada_edge', 'DELETE', '/api/scada/edges/{id}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 341);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 342, '测试边缘节点', 75, NULL, NULL, NULL, 4, true, 'scada:edge:test', 3, true, 'test_scada_edge', 'POST', '/api/scada/edges/{id}/test', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 342);
+
+-- SCADA Phase 1 页面已落地：目录/源设备/边缘节点菜单翻真（数据点页面后续落地再翻真）
+UPDATE public.sys_menu SET visible = true, updated_at = NOW() WHERE id IN (9, 72, 75) AND visible = false;INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 343, '同步边缘节点', 75, NULL, NULL, NULL, 5, true, 'scada:edge:sync', 3, true, 'sync_scada_edge', 'POST', '/api/scada/edges/{id}/sync', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 343);INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 344, '边缘推送接入', 75, NULL, NULL, NULL, 6, true, 'scada:edge:ingest', 3, true, 'ingest_scada_edge_batch', 'POST', '/api/scada/edges/ingest/batch', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 344);INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 76, '实时数据', 9, '/scada/monitor', '/scada/monitor/page', 'IconActivity', 4, true, 'scada:point:list', 2, false, 'get_scada_points_live', 'GET', '/api/scada/points/live', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 76);
+-- SCADA OPC UA 代理（菜单暂隐藏，页面落地后翻真）
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 77, 'OPC UA 地址空间', 9, '/scada/opcua', '/scada/opcua/page', 'IconHierarchy', 5, false, 'scada:opcua:list', 2, false, 'get_scada_opcua_tree', 'GET', '/api/scada/edges/{edgeId}/opcua/tree', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 77);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 345, '新增 OPC UA 节点', 77, NULL, NULL, NULL, 1, true, 'scada:opcua:create', 3, true, 'create_scada_opcua_node', 'POST', '/api/scada/edges/{edgeId}/opcua/nodes', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 345);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 346, '编辑 OPC UA 节点', 77, NULL, NULL, NULL, 2, true, 'scada:opcua:update', 3, true, 'update_scada_opcua_node', 'PUT', '/api/scada/edges/{edgeId}/opcua/nodes/{nodeId}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 346);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 347, '删除 OPC UA 节点', 77, NULL, NULL, NULL, 3, true, 'scada:opcua:delete', 3, true, 'delete_scada_opcua_node', 'DELETE', '/api/scada/edges/{edgeId}/opcua/nodes/{nodeId}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 347);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 348, '新增 OPC UA 映射', 77, NULL, NULL, NULL, 4, true, 'scada:opcua:create', 3, true, 'create_scada_opcua_mapping', 'POST', '/api/scada/edges/{edgeId}/opcua/mappings', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 348);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 349, '编辑 OPC UA 映射', 77, NULL, NULL, NULL, 5, true, 'scada:opcua:update', 3, true, 'update_scada_opcua_mapping', 'PUT', '/api/scada/edges/{edgeId}/opcua/mappings/{mappingId}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 349);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 350, '删除 OPC UA 映射', 77, NULL, NULL, NULL, 6, true, 'scada:opcua:delete', 3, true, 'delete_scada_opcua_mapping', 'DELETE', '/api/scada/edges/{edgeId}/opcua/mappings/{mappingId}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 350);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 351, '远程 OPC UA 浏览', 77, NULL, NULL, NULL, 7, true, 'scada:opcua:list', 3, true, 'browse_scada_opcua_remote', 'POST', '/api/scada/edges/{edgeId}/opcua/browse', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 351);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 352, '导出 OPC UA 树', 77, NULL, NULL, NULL, 8, true, 'scada:opcua:list', 3, true, 'export_scada_opcua_tree', 'POST', '/api/scada/edges/{edgeId}/opcua/export', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 352);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 353, '导入 OPC UA 树', 77, NULL, NULL, NULL, 9, true, 'scada:opcua:create', 3, true, 'import_scada_opcua_tree', 'POST', '/api/scada/edges/{edgeId}/opcua/import', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 353);
+-- SCADA OPC UA 地址空间页面已落地：菜单 77 翻真
+UPDATE public.sys_menu SET visible = true, updated_at = NOW() WHERE id = 77 AND visible = false;
+-- SCADA 编排 v1（页面暂隐藏）
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 78, '编排定义', 9, '/scada/orchestrations', '/scada/orchestrations/page', 'IconHierarchy', 6, false, 'scada:orchestration:list', 2, false, 'get_scada_orchestrations', 'GET', '/api/scada/orchestrations', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 78);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 79, '执行记录', 9, '/scada/orchestrations/runs', '/scada/orchestrations/runs/page', 'IconListCheck', 7, false, 'scada:orchestration:list', 2, false, 'get_scada_orchestration_runs', 'GET', '/api/scada/orchestrations/runs', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 79);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 354, '新增编排', 78, NULL, NULL, NULL, 1, true, 'scada:orchestration:create', 3, true, 'create_scada_orchestration', 'POST', '/api/scada/orchestrations', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 354);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 355, '编辑编排', 78, NULL, NULL, NULL, 2, true, 'scada:orchestration:update', 3, true, 'update_scada_orchestration', 'PUT', '/api/scada/orchestrations/{id}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 355);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 356, '删除编排', 78, NULL, NULL, NULL, 3, true, 'scada:orchestration:delete', 3, true, 'delete_scada_orchestration', 'DELETE', '/api/scada/orchestrations/{id}', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 356);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 357, '发布编排', 78, NULL, NULL, NULL, 4, true, 'scada:orchestration:publish', 3, true, 'publish_scada_orchestration', 'POST', '/api/scada/orchestrations/{id}/publish', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 357);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 358, '回滚编排', 78, NULL, NULL, NULL, 5, true, 'scada:orchestration:publish', 3, true, 'rollback_scada_orchestration', 'POST', '/api/scada/orchestrations/{id}/rollback', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 358);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 359, '执行编排', 78, NULL, NULL, NULL, 6, true, 'scada:orchestration:execute', 3, true, 'execute_scada_orchestration', 'POST', '/api/scada/orchestrations/{id}/execute', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 359);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 360, '取消编排任务', 79, NULL, NULL, NULL, 1, true, 'scada:orchestration:execute', 3, true, 'cancel_scada_orchestration_run', 'POST', '/api/scada/orchestrations/runs/{taskId}/cancel', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 360);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 361, '编排写步骤权限', 78, NULL, NULL, NULL, 7, true, 'scada:orchestration:write', 3, true, NULL, NULL, NULL, 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 361);
+-- SCADA 编排列表与执行记录页面已落地：菜单 78/79 翻真
+UPDATE public.sys_menu SET visible = true, updated_at = NOW() WHERE id IN (78, 79) AND visible = false;
+-- SCADA 反向控制（菜单暂隐藏）
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 80, '控制审计', 9, '/scada/actions', '/scada/actions/page', 'IconListCheck', 8, false, 'scada:control:list', 2, false, 'get_scada_actions', 'GET', '/api/scada/actions', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 80);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 362, '写入控制', 80, NULL, NULL, NULL, 1, true, 'scada:control:write', 3, true, 'create_scada_action', 'POST', '/api/scada/actions', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 362);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 363, '控制日志', 80, NULL, NULL, NULL, 2, true, 'scada:control:list', 3, true, 'get_scada_actions', 'GET', '/api/scada/actions', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 363);
+-- SCADA 控制审计页面已落地：菜单 80 翻真
+UPDATE public.sys_menu SET visible = true, updated_at = NOW() WHERE id = 80 AND visible = false;-- SCADA 告警日志页
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 81, '告警日志', 9, '/scada/alarms', '/scada/alarms/page', 'IconAlertTriangle', 9, true, 'scada:point:list', 2, false, 'get_scada_alarms', 'GET', '/api/scada/alarms', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 81);
+INSERT INTO public.sys_menu (id, menu_name, parent_id, path, component, icon, order_num, visible, perms, menu_type, hidden_button, command_name, http_method, http_path, created_by, created_at, updated_by, updated_at, deleted)
+SELECT 364, '查看告警', 81, NULL, NULL, NULL, 1, true, 'scada:point:list', 3, true, 'get_scada_alarms', 'GET', '/api/scada/alarms', 1, NOW(), NULL, NULL, 0
+WHERE NOT EXISTS (SELECT 1 FROM public.sys_menu WHERE id = 364);

@@ -912,7 +912,9 @@ pub async fn init_tenant_tables(pool: &PgPool, schema: &str) -> Result<()> {
     migrate_tenant_task_queue_tables(pool, schema).await?;
     // MCP 资产治理表（mcp_*）随租户表一起初始化；依赖 task_ticket 的 ref_id 增量列，
     // 因此必须排在 task_queue 迁移之后
-    migrate_tenant_mcp_tables(pool, schema).await
+    migrate_tenant_mcp_tables(pool, schema).await?;
+    // SCADA 组态模块表（独立模块）随租户表一起初始化
+    migrate_tenant_scada_tables(pool, schema).await
 }
 
 /// 迁移单个租户的异步任务队列进度表（幂等，可重复执行）
@@ -971,6 +973,33 @@ pub async fn migrate_all_tenant_mcp_tables(pool: &PgPool) -> Result<()> {
             tracing::warn!("租户 '{}' MCP 治理表迁移失败: {}", schema, e);
         } else {
             tracing::info!("租户 '{}' MCP 治理表迁移完成", schema);
+        }
+    }
+    Ok(())
+}
+
+/// 迁移单个租户的 SCADA 组态模块表（幂等，可重复执行）
+#[allow(dead_code)]
+pub async fn migrate_tenant_scada_tables(pool: &PgPool, schema: &str) -> Result<()> {
+    let sql = include_str!("sql/tenant_scada_migration.sql");
+    execute_sql_content_with_schema(pool, sql, schema, "tenant_scada_migration").await
+}
+
+/// 迁移所有已启用租户的 SCADA 组态模块表（应用启动时调用）
+#[allow(dead_code)]
+pub async fn migrate_all_tenant_scada_tables(pool: &PgPool) -> Result<()> {
+    let schemas: Vec<String> = sqlx::query_scalar::<_, String>(
+        "SELECT schema_name FROM public.sys_tenant WHERE enable = true AND schema_name IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| anyhow!("读取租户 schema 列表失败: {}", e))?;
+
+    for schema in schemas {
+        if let Err(e) = migrate_tenant_scada_tables(pool, &schema).await {
+            tracing::warn!("租户 '{}' SCADA 组态表迁移失败: {}", schema, e);
+        } else {
+            tracing::info!("租户 '{}' SCADA 组态表迁移完成", schema);
         }
     }
     Ok(())
@@ -1450,6 +1479,15 @@ pub async fn init_postgres_database(config: PostgresConfig) -> Result<()> {
         &mut failures,
         "其余租户 MCP 治理表迁移",
         migrate_all_tenant_mcp_tables(&pool),
+    )
+    .await;
+
+    // 11.6 迁移其余租户的 SCADA 组态模块表（默认租户已在 init_tenant_tables 中完成）
+    tracing::info!("正在迁移租户 SCADA 组态表...");
+    run_init_step(
+        &mut failures,
+        "其余租户 SCADA 组态表迁移",
+        migrate_all_tenant_scada_tables(&pool),
     )
     .await;
 
