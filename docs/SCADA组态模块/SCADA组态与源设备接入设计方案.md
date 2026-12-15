@@ -1,11 +1,12 @@
 # SCADA 组态与源设备接入设计方案（V1.0）
 
-> **文档状态**：草案（待评审） · **更新日期**：2026-12-14
+> **文档状态**：草案（评审稿，含 EdgeCtrl 对接修订 2） · **更新日期**：2026-12-15
 > **落地形态**：在现有 `assets-platform` 上增量扩展；**不改** `assets` / `asset_category` 表结构
 > **关联文档**：
 > - [运维采集模块实施方案](../运维采集模块/运维采集模块实施方案.md)（连接注册 / 草稿探测 / 采集 / 凭证加密 / 权限菜单范式）
 > - [AI 工作流编排器设计方案](../知识库模块/AI工作流编排器设计方案.md)（画布编辑 + 版本持久化范式）
 > - [OAuth2.1 与 API Key 统一鉴权设计方案](../OAuth2.1与API%20Key统一鉴权设计方案.md)（权限点与角色授权）
+> - [数据库表结构对齐与同步契约](./EdgeCtrl对接/数据库表结构对齐与同步契约.md)（平台 ↔ EdgeCtrl 表结构/枚举/投影/OPC UA 代理/HTTP 推送契约）
 >
 > **一句话定位**：后端用 Rust 常驻采集「源设备」（PLC / RTU / 电表 / 网关 / MQTT 设备）的点位数据，前端用 Meta2d.js 2.0 画布把点位「绑定」到图元上，形成可编辑、可发布、可实时刷新、可控写审计的 SCADA 组态系统。
 
@@ -70,6 +71,8 @@
 ---
 
 ## 2. 总体架构
+
+> **修订 2（2026-12-15）**：总体架构新增 EdgeCtrl 节点。平台只做基础数据录入、编排定义、实时数据展示与审计；EdgeCtrl 负责现场协议采集、OPC UA 地址空间树（OPC UA Server 在 EdgeCtrl）与编排执行。平台 ↔ EdgeCtrl 仅 HTTP（平台 `config/apply`、`points/write`、`tasks`、`opcua/*`；EdgeCtrl 推送 `ingest/batch`），不使用 MQTT。详见 [数据库表结构对齐与同步契约](./EdgeCtrl对接/数据库表结构对齐与同步契约.md)。
 
 ### 2.1 分层与数据流
 
@@ -142,9 +145,13 @@ flowchart LR
 
 ## 3. 数据模型
 
+> **修订 2（2026-12-15）**：新增 `scada_channel`（原 `scada_device` 的 `protocol/endpoint/auth_*` 上移到通道）；`scada_device.channel_id`；`scada_point` 增 `quantity`；新增 `scada_edge/scada_orchestration*/scada_edge_sync_log/scada_edge_ingest_batch/scada_edge_alarm/scada_edge_opcua_backup`；统一 `revision/deleted/deleted_at` 与 90 天软删清理；`scada_command_log` 增 `edge_task_id/source`。平台**不建** OPC UA 节点/映射主表（`opcua_node/tag_mapping` 为 EdgeCtrl 本地权威，平台代理 CRUD）。完整 DDL 与字段映射见契约文档 §3–§6。
+
 约定：迁移文件 `apps/backend/src-tauri/crates/database/src/sql/scada_module_migration.sql`，`{schema}` 占位、`IF NOT EXISTS`、`COMMENT ON TABLE/COLUMN`、软删 `deleted SMALLINT NOT NULL DEFAULT 0`；主键由应用层 `utils::snowflake::next_id` 生成（不用 `BIGSERIAL`）；时间列用 `TIMESTAMPTZ`；JSONB 存非敏感结构化配置。Rust 模型追加到 `crates/database/src/models.rs` 并遵循 `i64_to_string` 序列化约定。
 
 ### 3.1 `scada_device`（源设备注册）
+
+> **修订 2 提示**：最终表结构见契约文档 §3.3–§3.5：新增 `scada_channel` 持有原 `scada_device` 的 `protocol/endpoint/auth_type/auth_config_enc/credential_hint/hardware_path/baudrate` 等连接与认证字段；`scada_device` 增加 `edge_id/channel_id/timeout_ms/retry_count` 等；`scada_point` 增加 `quantity`；统一 `revision/deleted/deleted_at`。下列旧 DDL 仅作历史参考，以契约文档为准。
 
 ```sql
 CREATE TABLE IF NOT EXISTS {schema}.scada_device (
@@ -469,6 +476,8 @@ flowchart TD
 ---
 
 ## 5. 通讯协议接入设计
+
+> **修订 2（2026-12-15）**：平台**不做现场协议直采**（不实现 Modbus/RTU/CAN/EtherCAT 等驱动；OPC UA Server 在 EdgeCtrl）；`simulator` 仅作为开发/演示自测开关，默认关闭、生产不启用（可最终移除）。现场协议采集由 EdgeCtrl 插件承担，采集结果归一化为 OPC UA 地址空间树；平台通过 ingest 推送获取点位值并展示。
 
 ### 5.1 协议驱动模型（`crates/device`，零 IO）
 
@@ -875,6 +884,8 @@ export function useScadaRealtime(options: {
 
 ### 7.2 REST 接口契约（命令名 = HTTP 路径 = service 函数，逐字对齐）
 
+> **修订 2 新增接口**：Edge 管理 `/api/scada/edges*`（CRUD/test/sync/status）；推送入口 `POST /api/scada/edges/ingest/batch`（API Key 服务鉴权，`scada:edge:ingest`）；编排 `/api/scada/orchestrations*`（定义 CRUD/发布/执行/runs/取消）；OPC UA 代理 `/api/scada/edges/{edgeId}/opcua/{tree,nodes,mappings,export,import}`。详见契约文档 §7–§9。
+
 通用约定：响应包装 `ApiResponse<T>`；路径 ID 用 `parse_id` 解析；操作人取自 `Extension<UserContext>`（服务身份可为空）；所有返回的 Snowflake ID 字符串化。
 
 **协议与源设备**
@@ -935,6 +946,8 @@ export function useScadaRealtime(options: {
 
 ### 7.3 权限点与 authz 登记
 
+> **修订 2 新增权限点**：`scada:edge:{list,create,update,delete,test,sync,ingest}`、`scada:opcua:{list,create,update,delete}`、`scada:orchestration:{list,create,update,delete,publish,execute}`（写步骤权限点待确认，见契约 §13）；全部在 `ROUTE_PERMS`、`sys_menu`、`apidoc`、`httpAdapter` 四处对齐。
+
 - 权限点（3 段式 `scada:资源:动作`）：
 
 | 资源 | 动作 |
@@ -991,6 +1004,8 @@ export function useScadaRealtime(options: {
 
 ### 8.1 路由与页面
 
+> **修订 2 新增/调整页面**：`/scada/devices` 采用 Tabs（通道管理/从站设备/点位配置/历史数据/告警日志）+ 左树右表布局；新增 `/scada/edges`（Edge 节点/在线/版本漂移/同步）、`/scada/opcua`（OPC UA 地址空间树 + 节点/映射编辑代理）、`/scada/monitor`（实时数据树/点位值 + 事件流）、`/scada/orchestrations` + `/scada/orchestrations/editor?id=` + `/scada/orchestrations/runs`。参考 EdgeCtrl 旧 Web UI 的布局信息架构；技术栈仍为 Next.js 静态导出 + Mantine + 平台 Layout/Sidebar（菜单由 sys_menu 下发），不照搬单文件 HTML/React UMD/Babel，不调用旧 `/api/devices`、`/api/bus/*`、`/api/opcua/*`、`/api/mappings`、`/api/tags`。
+
 沿用 Next.js 静态导出约束：全部 `'use client'`，查询参数传 id（`/scada/editor?id=`、`/scada/view?id=`），不使用动态路由段。
 
 | 路由 | 页面文件（`apps/web/src/app`） | 用途 | 主要权限 |
@@ -1022,6 +1037,8 @@ export function useScadaRealtime(options: {
 - 轮询间隔与推送间隔可由 `get_scada_screen_runtime` 响应的 `pollIntervalMs` / `pushIntervalMs` 下发（后端取环境变量），前端留本地默认值兜底；避免前端构建期硬编码环境变量。
 
 ### 8.3 组件结构
+
+> **修订 2 追加组件**：`ScadaPageLayout`（标题 + 状态 Badge + Tabs）、`ScadaNodeTree`（左树右详情，用于通道/设备/点位、OPC UA 地址空间与编排点位选择）、`EventStreamPanel`（实时/编排运行事件流）、`ScadaConfirmModal`（控制/编排执行二次确认 + 目标摘要）；树节点显示实时值/质量码/时间戳，数据源为平台 `/api/scada/*` 代理，不直连 EdgeCtrl。
 
 ```text
 apps/web/src/
@@ -1166,6 +1183,8 @@ apps/web/src/
 ## 10. 实施阶段与验收
 
 ### 10.1 阶段划分
+
+> **修订 2 阶段调整**：Phase 1 = SCADA 数据层（`scada_channel/scada_edge` 等）+ 设备/点位 CRUD + `ingest/batch` 骨架（heartbeat/状态）+ `edgectrl-client` 的 `config/apply`；Phase 2 = EdgeCtrl 推送（points/heartbeat）+ 实时合并（PointCache/WS/快照）+ 编排定义 CRUD/发布同步 + OPC UA 代理树/节点/映射 CRUD；Phase 3 = 控制代理（points/write）+ 编排执行镜像/取消/写步骤审计；Phase 4 = 告警推送、历史补拉、编排触发扩展（如启用）；Phase 5 = 多副本跨实例广播/优化。
 
 | 阶段 | 范围 | 主要交付物 | 退出标准（Gate） |
 | --- | --- | --- | --- |
@@ -1317,3 +1336,91 @@ Phase 0 只做两件事：**验证 Meta2d 2.0 在 `assets-platform` 前端形态
 | 绑定 DSL | 声明式描述「点位 → 图元属性」映射的 JSON（`bindings_json`），不含脚本 |
 | 票据 | 一次性短时效凭证，用于浏览器 WS 升级时替代无法携带的 Authorization 头 |
 | 四道闸门 | 反向控制必须同时通过的四个条件：环境变量开关、权限点、设备 `write_enabled`、测点 `access` + 范围校验 |
+
+---
+
+## 13. EdgeCtrl 对接与修订 2 补录（2026-12-15）
+
+> 完整表结构、字段映射、接口与契约细节见 [数据库表结构对齐与同步契约](./EdgeCtrl对接/数据库表结构对齐与同步契约.md) 与 [EdgeCtrl SQLite 对齐版基线](./EdgeCtrl对接/edgectrl_schema.sql)。
+
+### 13.1 定位（覆盖前文冲突之处）
+
+- **平台**：只做基础数据录入（通道/设备/点位）、编排定义与发布/触发、实时数据展示（含 OPC UA 树状结构）、执行记录展示、控制闸门与审计。**不做任何现场协议采集**；`simulator` 仅开发/演示自测开关（默认关闭，可最终移除）；平台不承载 OPC UA Server。
+- **EdgeCtrl**：负责全部现场协议采集、OPC UA 地址空间树/OPC UA Server、按编排定义执行、历史/告警缓冲；不提供 Web UI 与配置 CRUD。
+- **传输**：仅 HTTP（不使用 MQTT）。平台 → EdgeCtrl：`config/validate|apply`、`points/write`、`tasks*`、`opcua/*`（代理节点/映射 CRUD、树查询、可选导出/导入）；EdgeCtrl → 平台：`POST /api/scada/edges/ingest/batch`（心跳/点位/告警/编排任务事件）。
+- **安全前提**：双向 HTTP 均需 HTTPS（`tls_verify` 默认开启）；设备凭证与 token 密文存储、禁止明文日志；Edge → 平台 API Key 每 Edge 一个租户级 `ak_`，仅授予 `scada:edge:ingest`。
+
+### 13.2 数据模型调整（以契约文档 §3/§4 为准）
+
+- 平台新增 `scada_channel`：持有 `bus_type/hardware_path/baudrate/cycle_us/terminal_resistor/auth_type/auth_config_enc/credential_hint`；`scada_device` 改持 `edge_id/channel_id/protocol_config/...`。
+- 平台新增 `scada_edge`、`scada_orchestration`、`scada_orchestration_version`、`scada_orchestration_run/_run_step/_run_event`、`scada_edge_sync_log`、`scada_edge_ingest_batch`、`scada_edge_alarm`、`scada_edge_opcua_backup`。
+- `scada_point` 增 `quantity`；统一 `revision/deleted/deleted_at`；`scada_command_log` 增 `edge_task_id/source`。
+- 平台**不建** OPC UA 节点/映射主表；EdgeCtrl `opcua_node`/`tag_mapping` 为本地权威表（加 `revision` 支持代理乐观锁，不加 `external_id` 同步列），不随 `config/apply` 下发。
+- `config/apply` 快照仅含 `channels/devices/points/orchestrations`（编排定义内嵌 `config_snapshot`，不建 `orch_definition`）；快照带分段 checksum，EdgeCtrl 只对变化段重载（仅编排变化不打断采集插件）。
+- 软删保留：平台 `deleted=1` 默认保留 90 天（`SCADA_DELETED_RETENTION_DAYS`）；`scada_edge_ingest_batch` 默认 7 天；同步日志/备份每 Edge 最近 20 份；审计/快照/执行记录不随主数据清理。
+
+### 13.3 接口与权限补充
+
+- Edge 管理：`/api/scada/edges*`（CRUD/test/sync/status）；`scada:edge:{list,create,update,delete,test,sync,ingest}`。
+- 推送入口：`POST /api/scada/edges/ingest/batch`（API Key 服务鉴权；登记 `ROUTE_PERMS`/`sys_menu`/`apidoc`，无需 `httpAdapter`）。
+- 编排：`/api/scada/orchestrations*`（定义 CRUD/发布/版本/回滚/执行/runs/取消）；`scada:orchestration:{list,create,update,delete,publish,execute}`（写步骤权限点待确认）。
+- OPC UA 代理：`/api/scada/edges/{edgeId}/opcua/{tree,nodes,mappings,export,import}`；`scada:opcua:{list,create,update,delete}`；平台服务调用 EdgeCtrl HTTP，树结构短时缓存（默认 5–10s，CRUD 后失效），值取 ingest 推送的 `PointCache`。
+- 权限点/菜单/apidoc/`httpAdapter` 四处对齐；新菜单/按钮 ID 实施前 SQL 复核，`WHERE NOT EXISTS` 幂等。
+
+### 13.4 前端页面与布局参考（源自 EdgeCtrl 旧 Web UI）
+
+- 参考布局元素：顶部标题/状态、左侧功能导航、页面标题/说明、子标签、级联选择、表格+状态 Tag+行内操作、新增/编辑 Modal、空态、树+详情双栏、数据+事件流双栏。
+- 平台适配：使用平台 `Layout`/后端 `sys_menu` 下发侧边栏 + Mantine 组件 + Tabler 图标；**不硬编码侧边栏、不照搬单文件 HTML/React UMD/Babel**；旧 `/api/devices`、`/api/bus/*`、`/api/opcua/*`、`/api/mappings`、`/api/tags` 全部废弃，统一 `/api/scada/*`。
+- 页面：`/scada/devices`（Tabs：通道管理/从站设备/点位配置/历史数据/告警日志，左树右表）；`/scada/opcua`（OPC UA 地址空间树 + 节点/映射代理编辑 + 实时值/质量/时间戳）；`/scada/monitor`（实时数据树/点位值 + 事件流）；`/scada/edges`；`/scada/orchestrations`、`editor?id=`、`runs`；`/scada/screens` 及画布不变。
+- 交互约束：写值/执行按钮按权限显隐，必须二次确认并落审计；不使用 `prompt()` 直接写值；`data_type`/`access`/`bus_type` 使用契约 §5 字典；OPC UA 节点 `data_type` 为独立字段（`Float/Double/Int32/...`），不与点位采集类型混用。
+
+### 13.5 编排（平台定义、EdgeCtrl 解析执行）
+
+- 平台：`scada_orchestration` + `scada_orchestration_version`（草稿/发布/版本/回滚）；IR `edgectrl.orchestration/v1`：步骤 `read_point/write_point/wait/condition/notify`；无脚本/复杂 DAG/BPMN。
+- 任务：平台生成 `task-{snowflake}`，调用 EdgeCtrl `POST /api/v1/tasks`（`X-Request-Id = task_id` 幂等）；取消/查询走 EdgeCtrl API（平台镜像展示）。
+- 执行镜像：`scada_orchestration_run/_run_step/_run_event` 与 EdgeCtrl `orch_task/_step/_event` 对齐；`orchestration_tasks` 由 ingest 推送，平台按 `task_id/step_id/event_id` 幂等；写步骤结果补 `scada_command_log`（`source='orchestration'`）。
+- EdgeCtrl 重启不重放进行中的写步骤；Edge 离线时平台触发默认直接失败不排队；V1 触发默认仅 `manual`（周期/条件触发待确认）。
+- 写步骤安全：EdgeCtrl 校验 `write_enabled/access/min-max/超时/并发`；平台发布前校验与权限提示；外部 OPC UA 写（`from_ua/both`）默认关闭，开启时必须 Edge 侧校验并回传审计。
+
+### 13.6 已知约束与风险（必须随部署评审）
+
+| 级别 | 项 | 缓解 |
+| --- | --- | --- |
+| P0 | 双向 HTTP 可达性 | 部署前确认防火墙/路由/TLS；仅单向上行需另立边缘拉取模式（不在 V1） |
+| P0 | TLS 与凭证 | 强制 HTTPS，`tls_verify=1` 默认；Edge 安全存储凭证/API Key；禁止明文日志 |
+| P0 | OPC UA 树灾备 | 平台 `opcua/export` 保存到 `scada_edge_opcua_backup`，支持 `opcua/import` 回灌；Edge 重装后先恢复树 |
+| P0 | 点位删除→映射孤儿 | Edge 标记 `tag_mapping` 失效并在树/心跳暴露；平台提示并提供清理 |
+| P0 | 外部 OPC UA 写绕闸门 | 默认只读；开启时 Edge 校验并推送审计，平台记 `scada_command_log(source='opcua_external')` |
+| P1 | 配置 apply 重载范围 | 分段 checksum + 局部重载（仅编排变化不打断采集插件） |
+| P1 | 平台停机数据缺口 | live 为最新值语义；历史缺口由平台调 Edge 历史接口补拉；告警/任务事件走 outbox |
+| P1 | 多副本单活约束 | ingest+WS 同实例（leader/粘性路由）；桌面版不承载 ingest；跨副本广播后续 |
+| P1 | 规模上限 | 单 Edge 设备 ≤2000、点位 ≤20000、编排 ≤200；快照默认 ≤8MiB；超限同步前拒绝 |
+| P1 | 代理并发编辑 | EdgeCtrl 节点/映射接口带 `revision/expected_revision`（409）；平台透传并提示刷新 |
+| P2 | 限流/存储/模拟器 | API Key 限流进程内不精确，Edge 退避+批次幂等；同步日志/批次保留清理；simulator 仅开发开关 |
+
+### 13.7 已决与待确认
+
+- **已决（第一轮）**：平台不做采集；`scada_channel` 上移连接/认证；EdgeCtrl 仅内嵌编排到 `config_snapshot`；EdgeCtrl apply 直接接受平台规范枚举；平台生成手动任务 `task_id`；平台软删保留 90 天；不使用 MQTT；OPC UA Server/节点树在 EdgeCtrl、节点与映射 CRUD 走平台代理→EdgeCtrl HTTP；树短时缓存 + 值走推送的只读镜像（不落平台主表）。
+- **已决（第二轮，2026-12-15）**：
+  - 远程 OPC UA 浏览**保留**：平台代理调用 EdgeCtrl HTTP（基线）；大数据量可走可选 gRPC（HTTP 回退，`ENABLE_GRPC` 默认关闭）；
+  - 编排触发扩展支持 `manual` / `interval` / `point_condition`（EdgeCtrl 内部调度，`orch_trigger_state` 持久化；自动任务 `auto-{edge_code}-{seq}`）；
+  - 编排写步骤使用独立权限点 `scada:orchestration:write`；含写步骤的定义发布/执行/自动触发均需满足，快照携带 `allow_write` 标志；
+  - 告警推送**启用**（`alarms` item，active/recovered 落 `scada_edge_alarm`）；
+  - 推送默认参数确认：live 合并 200ms–1s、心跳 10s、离线阈值 30s、单批 ≤2000 条/2MiB；多副本 V1 确认单活 SCADA 运行时（leader/粘性路由，桌面版不承载 ingest）。
+- **仍待确认（非阻塞）**：Edge 离线时手动触发直接失败（默认）；OPC UA 树备份默认开启（变更后/每日导出）；短信/邮件等通知渠道不在 V1；v2 并行/DAG 细节在 Phase 4 方案中细化。
+
+### 13.8 第二轮补充定稿（2026-12-15）
+
+- **远程 OPC UA 浏览**：保留旧 UI 能力；平台 `/scada/opcua` 增加“远程浏览”入口，代理 `POST /api/scada/edges/{edgeId}/opcua/browse` → EdgeCtrl `POST /api/v1/opcua/browse`（HTTP 分页/扁平结果，`max_depth/limit/cursor`）；大地址空间/导出/历史批量可用 gRPC（`OpcUaService.BrowseRemote/GetTree/ExportTree/ImportTree/ReadValues/StreamValues`、`DataService.QueryHistory`，契约草案见 `EdgeCtrl对接/edgectrl.proto`）。gRPC 为可选通道：EdgeCtrl `ENABLE_GRPC` 默认关闭，缺 `grpc_cpp_plugin`/grpcpp 头时自动回退 HTTP；平台使用 `tonic` 客户端，gRPC/HTTP 的业务校验、权限、幂等与错误映射保持一致。
+- **周期/条件触发**：`trigger.type` 支持 `manual`、`interval`（`interval_ms`、`start_at`、`overlap_policy: skip|queue`）、`point_condition`（`point_external_id`、`op`、`value`、`debounce_ms`、`cooldown_ms`）；EdgeCtrl 持久化触发状态到 `orch_trigger_state`，重启不重复触发；自动任务 `task_id = auto-{edge_code}-{seq}`，事件仍经 ingest 推送，平台按 `(edge_id, task_id)` 幂等镜像，`trigger_type` 区分来源；平台离线时自动触发仍可运行，写步骤受 `allow_write` 与 Edge 二级校验约束。
+- **编排写步骤权限**：新增 `scada:orchestration:write`（独立于 `scada:control:write`）；平台发布/手动执行含 `write_point` 的定义时校验该权限；`config/apply` 快照为定义携带 `allow_write` 布尔值（按发布人权限计算）；EdgeCtrl 执行写步骤前校验 `allow_write`、`device.write_enabled`、点位 `access`、`min/max`、超时与并发；写结果可靠回传平台审计。
+- **告警推送**：启用；随 ingest 推送通道上线（Phase 2 起 Edge 侧告警源就绪即推送）；item 字段 `event_id/device_external_id/point_external_id/level/message/state(active|recovered)/ts`，平台按 `(edge_id, event_id)` 幂等落 `scada_edge_alarm`，`/scada/devices` 告警日志 Tab 与 `/scada/monitor` 展示活动告警/恢复。
+- **推送默认参数与多副本**：确认默认值（live 合并 200ms–1s、心跳 10s、离线阈值 30s、单批 ≤2000 条/2MiB，均可在 `.env.toml [scada]` 调整）；V1 采用单活 SCADA 运行时（`gateway::coord::try_become_leader` 选主或按 Edge/API Key 粘性路由），桌面版不承载 ingest；跨副本广播、MQTT 等不在 V1。
+### 13.9 第三轮补充定稿：Meta2d 编排编辑器与 v2 并行路线（2026-12-15）
+
+- **模块边界**：编排为 **SCADA 模块子模块**（前端 `/scada/orchestrations*` + `components/scada/orchestration/**`；后端 `scada_orchestration*` 表/路由/权限 `scada:orchestration:*`）；复用现有 `components/scada/ScadaCanvas.tsx`、`components/scada/meta2d/loader.ts`、`pens.ts`（新增 `scada-orch-*` 图元）、设备/点位树；`@meta2d/core@2.0.1` 仅 SCADA 相关路由级动态 import；**不依赖** `workflow`/BPMN 模块。
+- **编排编辑器**：Meta2d.js 画布 + 结构化属性面板 + Graph↔IR 编译（`components/scada/orchestration/{OrchEditor.tsx,OrchNodePens.ts,OrchPropertyPanel.tsx,orchMapping.ts}`）。`graph_json`（图元/连线/布局）仅平台保存、不下发 EdgeCtrl；`definition_json`（IR）由纯函数 `graphToDefinition`/`definitionToGraph` 编译/还原并 Jest 单测；`definition_hash` 只对 IR 计算。平台保存 `scada_orchestration.graph_json`（草稿）与 `scada_orchestration_version.graph_json`/`ir_version`。
+- **交付节奏**：**先 v1 线性+条件（Phase 2/3）**，**Phase 4 升级 v2 并行/DAG**；表结构与 IR 本次即预留：平台 `ir_version`/`graph_json`；EdgeCtrl `orch_task.definition_schema`/`orch_task.max_parallel`、`orch_task_step.attempt`。
+- **v2 并行/DAG 预留语义**：`edgectrl.orchestration/v2` 使用 `nodes[]`（`id/type/next[]/on_error/retry`），新增 `start/end/join`，支持 `join_policy: all|any`、`cancel_siblings`、`max_parallel`；join 等待已激活入边、未激活分支不阻塞；任务取消/超时传播到所有并行分支；变量并行写需 join 汇合或只读；`definition_schema` 区分 v1/v2，EdgeCtrl 两种都接受。EdgeCtrl 引擎 Phase 4 增加 DAG 执行器（就绪队列、分支派发、join 屏障、并发上限、取消传播、超时/重试、死锁检测）与节点事件推送。
+- **并行写冲突规则（已确认）**：同一 `point_external_id` 可能被并发分支 `write_point` 的定义，**平台发布校验直接拒绝**（要求加 join/合并串行化）；EdgeCtrl `config/validate` 复核并拒绝；运行时按点位/设备加锁串行化作为第二道保护；写步骤仍受 `scada:orchestration:write` + `allow_write` + `write_enabled/access/min-max` 约束。
+- **编辑器阶段能力**：Phase 2/3 画布支持线性+条件（v1）；Phase 4 支持分支/合流（v2）与 `/scada/orchestrations/runs` 画布 view 模式状态高亮。
