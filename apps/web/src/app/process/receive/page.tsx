@@ -77,7 +77,7 @@ const ReceivePage: React.FC = () => {
             asset_id: item.asset_id,
             user_id: item.user_id,
             department_id: item.department_id,
-            receive_date: item.receive_date,
+            receive_date: item.receive_date ? String(item.receive_date).slice(0, 10) : '',
             reason: item.reason,
             status: item.status,
         });
@@ -189,7 +189,11 @@ const ReceivePage: React.FC = () => {
                                         <Table.Td>{item.asset_name || '—'}</Table.Td>
                                         <Table.Td>{item.user_name || '—'}</Table.Td>
                                         <Table.Td>{item.department_name || '—'}</Table.Td>
-                                        <Table.Td>{item.receive_date}</Table.Td>
+                                        <Table.Td>
+                                            {item.receive_date
+                                                ? String(item.receive_date).slice(0, 10)
+                                                : '—'}
+                                        </Table.Td>
                                         <Table.Td>{item.reason}</Table.Td>
                                         <Table.Td>{statusBadge(item.status)}</Table.Td>
                                         <Table.Td>
@@ -255,17 +259,19 @@ const ReceivePage: React.FC = () => {
                             label="领用日期"
                             type="date"
                             value={form.receive_date}
-                            onChange={(e) =>
-                                setForm((prev) => ({ ...prev, receive_date: e.currentTarget.value }))
-                            }
+                            onChange={(e) => {
+                                const value = e.currentTarget.value;
+                                setForm((prev) => ({ ...prev, receive_date: value }));
+                            }}
                             required
                         />
                         <Textarea
                             label="原因"
                             value={form.reason}
-                            onChange={(e) =>
-                                setForm((prev) => ({ ...prev, reason: e.currentTarget.value }))
-                            }
+                            onChange={(e) => {
+                                const value = e.currentTarget.value;
+                                setForm((prev) => ({ ...prev, reason: value }));
+                            }}
                             required
                         />
                         <Select

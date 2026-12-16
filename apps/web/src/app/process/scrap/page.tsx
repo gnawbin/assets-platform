@@ -74,7 +74,7 @@ const ScrapPage: React.FC = () => {
     setForm({
       asset_id: item.asset_id,
       reason: item.reason,
-      scrap_date: item.scrap_date,
+      scrap_date: item.scrap_date ? String(item.scrap_date).slice(0, 10) : '',
       status: item.status,
       handle_user: item.handle_user || '',
     });
@@ -168,7 +168,9 @@ const ScrapPage: React.FC = () => {
                     <Table.Td>{item.scrap_no}</Table.Td>
                     <Table.Td>{item.asset_name || '—'}</Table.Td>
                     <Table.Td>{item.reason}</Table.Td>
-                    <Table.Td>{item.scrap_date}</Table.Td>
+                    <Table.Td>
+                      {item.scrap_date ? String(item.scrap_date).slice(0, 10) : '—'}
+                    </Table.Td>
                     <Table.Td>{item.handle_user_name || '—'}</Table.Td>
                     <Table.Td>{statusBadge(item.status)}</Table.Td>
                     <Table.Td>
@@ -211,21 +213,27 @@ const ScrapPage: React.FC = () => {
               <AssetSelect
                 mode="single"
                 value={form.asset_id ? String(form.asset_id) : null}
-                onChange={(id) => setForm({ ...form, asset_id: id ?? '' })}
+                onChange={(id) => setForm((prev) => ({ ...prev, asset_id: id ?? '' }))}
                 label="选择资产"
               />
             </div>
             <Textarea
               label="报废原因"
               value={form.reason}
-              onChange={(e) => setForm({ ...form, reason: e.currentTarget.value })}
+              onChange={(e) => {
+                const value = e.currentTarget.value;
+                setForm((prev) => ({ ...prev, reason: value }));
+              }}
               required
             />
             <TextInput
               label="报废日期"
               type="date"
               value={form.scrap_date}
-              onChange={(e) => setForm({ ...form, scrap_date: e.currentTarget.value })}
+              onChange={(e) => {
+                const value = e.currentTarget.value;
+                setForm((prev) => ({ ...prev, scrap_date: value }));
+              }}
               required
             />
             <div>
@@ -250,7 +258,9 @@ const ScrapPage: React.FC = () => {
                 { value: '3', label: '已完成' },
               ]}
               value={String(form.status ?? 0)}
-              onChange={(v) => setForm({ ...form, status: v ? parseInt(v) : 0 })}
+              onChange={(v) =>
+                setForm((prev) => ({ ...prev, status: v ? parseInt(v) : 0 }))
+              }
             />
             <Group justify="flex-end" mt="md">
               <Button variant="default" onClick={() => setModalOpened(false)}>

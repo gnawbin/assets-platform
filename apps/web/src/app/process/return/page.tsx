@@ -78,11 +78,11 @@ const ReturnPage: React.FC = () => {
     setForm({
       asset_id: item.asset_id,
       user_id: item.user_id,
-      return_date: item.return_date,
+      return_date: item.return_date ? String(item.return_date).slice(0, 10) : '',
       asset_status: item.asset_status,
       remark: item.remark || '',
       confirm_by: item.confirm_by,
-      confirm_time: item.confirm_time,
+      confirm_time: item.confirm_time ? String(item.confirm_time).slice(0, 10) : '',
     });
     setModalOpened(true);
   };
@@ -175,7 +175,9 @@ const ReturnPage: React.FC = () => {
                     <Table.Td>{item.receive_no || '—'}</Table.Td>
                     <Table.Td>{item.asset_name || '—'}</Table.Td>
                     <Table.Td>{item.user_name || '—'}</Table.Td>
-                    <Table.Td>{item.return_date}</Table.Td>
+                    <Table.Td>
+                      {item.return_date ? String(item.return_date).slice(0, 10) : '—'}
+                    </Table.Td>
                     <Table.Td>{statusBadge(item.asset_status)}</Table.Td>
                     <Table.Td>{item.remark}</Table.Td>
                     <Table.Td>
@@ -218,7 +220,7 @@ const ReturnPage: React.FC = () => {
               <AssetSelect
                 mode="single"
                 value={form.asset_id ? String(form.asset_id) : null}
-                onChange={(id) => setForm({ ...form, asset_id: id ?? '' })}
+                onChange={(id) => setForm((prev) => ({ ...prev, asset_id: id ?? '' }))}
                 label="选择资产"
               />
             </div>
@@ -239,7 +241,10 @@ const ReturnPage: React.FC = () => {
               label="归还日期"
               type="date"
               value={form.return_date}
-              onChange={(e) => setForm({ ...form, return_date: e.currentTarget.value })}
+              onChange={(e) => {
+                const value = e.currentTarget.value;
+                setForm((prev) => ({ ...prev, return_date: value }));
+              }}
               required
             />
             <Select
@@ -250,12 +255,17 @@ const ReturnPage: React.FC = () => {
                 { value: '2', label: '丢失' },
               ]}
               value={String(form.asset_status ?? 0)}
-              onChange={(v) => setForm({ ...form, asset_status: v ? parseInt(v) : 0 })}
+              onChange={(v) =>
+                setForm((prev) => ({ ...prev, asset_status: v ? parseInt(v) : 0 }))
+              }
             />
             <Textarea
               label="备注"
               value={form.remark || ''}
-              onChange={(e) => setForm({ ...form, remark: e.currentTarget.value })}
+              onChange={(e) => {
+                const value = e.currentTarget.value;
+                setForm((prev) => ({ ...prev, remark: value }));
+              }}
             />
             <div>
               <Text size="sm" fw={500} mb={4}>确认人</Text>
@@ -274,7 +284,10 @@ const ReturnPage: React.FC = () => {
               label="确认时间"
               type="date"
               value={form.confirm_time}
-              onChange={(e) => setForm({ ...form, confirm_time: e.currentTarget.value })}
+              onChange={(e) => {
+                const value = e.currentTarget.value;
+                setForm((prev) => ({ ...prev, confirm_time: value }));
+              }}
               required
             />
             <Group justify="flex-end" mt="md">

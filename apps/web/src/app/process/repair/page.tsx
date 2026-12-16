@@ -97,9 +97,9 @@ const RepairPage: React.FC = () => {
             repair_type: item.repair_type,
             vendor: item.vendor || '',
             cost: item.cost || 0,
-            apply_date: item.apply_date,
-            repair_date: item.repair_date || '',
-            finish_date: item.finish_date || '',
+            apply_date: item.apply_date ? String(item.apply_date).slice(0, 10) : '',
+            repair_date: item.repair_date ? String(item.repair_date).slice(0, 10) : '',
+            finish_date: item.finish_date ? String(item.finish_date).slice(0, 10) : '',
             status: item.status,
         });
         setModalOpened(true);
@@ -195,7 +195,11 @@ const RepairPage: React.FC = () => {
                                         <Table.Td>{item.fault_desc}</Table.Td>
                                         <Table.Td>{item.repair_type === 0 ? '内部维修' : '外部维修'}</Table.Td>
                                         <Table.Td>{item.repair_user_name || '—'}</Table.Td>
-                                        <Table.Td>{item.apply_date}</Table.Td>
+                                        <Table.Td>
+                                            {item.apply_date
+                                                ? String(item.apply_date).slice(0, 10)
+                                                : '—'}
+                                        </Table.Td>
                                         <Table.Td>{statusBadge(item.status)}</Table.Td>
                                         <Table.Td>
                                             <Group gap="xs">
@@ -237,20 +241,28 @@ const RepairPage: React.FC = () => {
                             <AssetSelect
                                 mode="single"
                                 value={form.asset_id ? String(form.asset_id) : null}
-                                onChange={(id) => setForm({ ...form, asset_id: id ?? '' })}
+                                onChange={(id) =>
+                                    setForm((prev) => ({ ...prev, asset_id: id ?? '' }))
+                                }
                                 label="选择资产"
                             />
                         </div>
                         <Textarea
                             label="故障描述"
                             value={form.fault_desc}
-                            onChange={(e) => setForm({ ...form, fault_desc: e.currentTarget.value })}
+                            onChange={(e) => {
+                                const value = e.currentTarget.value;
+                                setForm((prev) => ({ ...prev, fault_desc: value }));
+                            }}
                             required
                         />
                         <Textarea
                             label="维修描述"
                             value={form.repair_desc || ''}
-                            onChange={(e) => setForm({ ...form, repair_desc: e.currentTarget.value })}
+                            onChange={(e) => {
+                                const value = e.currentTarget.value;
+                                setForm((prev) => ({ ...prev, repair_desc: value }));
+                            }}
                         />
                         <div>
                             <Text size="sm" fw={500} mb={4}>维修人</Text>
@@ -273,37 +285,57 @@ const RepairPage: React.FC = () => {
                                 { value: '1', label: '外部维修' },
                             ]}
                             value={String(form.repair_type ?? 0)}
-                            onChange={(v) => setForm({ ...form, repair_type: v ? parseInt(v) : 0 })}
+                            onChange={(v) =>
+                                setForm((prev) => ({
+                                    ...prev,
+                                    repair_type: v ? parseInt(v) : 0,
+                                }))
+                            }
                         />
                         <TextInput
                             label="供应商"
                             value={form.vendor || ''}
-                            onChange={(e) => setForm({ ...form, vendor: e.currentTarget.value })}
+                            onChange={(e) => {
+                                const value = e.currentTarget.value;
+                                setForm((prev) => ({ ...prev, vendor: value }));
+                            }}
                         />
                         <TextInput
                             label="费用"
                             type="number"
                             value={form.cost || ''}
-                            onChange={(e) => setForm({ ...form, cost: parseFloat(e.currentTarget.value) || 0 })}
+                            onChange={(e) => {
+                                const value = parseFloat(e.currentTarget.value) || 0;
+                                setForm((prev) => ({ ...prev, cost: value }));
+                            }}
                         />
                         <TextInput
                             label="申请日期"
                             type="date"
                             value={form.apply_date}
-                            onChange={(e) => setForm({ ...form, apply_date: e.currentTarget.value })}
+                            onChange={(e) => {
+                                const value = e.currentTarget.value;
+                                setForm((prev) => ({ ...prev, apply_date: value }));
+                            }}
                             required
                         />
                         <TextInput
                             label="维修日期"
                             type="date"
                             value={form.repair_date || ''}
-                            onChange={(e) => setForm({ ...form, repair_date: e.currentTarget.value })}
+                            onChange={(e) => {
+                                const value = e.currentTarget.value;
+                                setForm((prev) => ({ ...prev, repair_date: value }));
+                            }}
                         />
                         <TextInput
                             label="完成日期"
                             type="date"
                             value={form.finish_date || ''}
-                            onChange={(e) => setForm({ ...form, finish_date: e.currentTarget.value })}
+                            onChange={(e) => {
+                                const value = e.currentTarget.value;
+                                setForm((prev) => ({ ...prev, finish_date: value }));
+                            }}
                         />
                         <Select
                             label="状态"
@@ -314,7 +346,9 @@ const RepairPage: React.FC = () => {
                                 { value: '3', label: '无法修复' },
                             ]}
                             value={String(form.status ?? 0)}
-                            onChange={(v) => setForm({ ...form, status: v ? parseInt(v) : 0 })}
+                            onChange={(v) =>
+                                setForm((prev) => ({ ...prev, status: v ? parseInt(v) : 0 }))
+                            }
                         />
                         <Group justify="flex-end" mt="md">
                             <Button variant="default" onClick={() => setModalOpened(false)}>

@@ -83,7 +83,7 @@ const TransferPage: React.FC = () => {
       in_dept_id: item.in_dept_id,
       out_user_id: item.out_user_id,
       in_user_id: item.in_user_id,
-      transfer_date: item.transfer_date,
+      transfer_date: item.transfer_date ? String(item.transfer_date).slice(0, 10) : '',
       reason: item.reason,
       status: item.status,
     });
@@ -207,7 +207,9 @@ const TransferPage: React.FC = () => {
                     <Table.Td>{item.in_dept_name || '—'}</Table.Td>
                     <Table.Td>{item.out_user_name || '—'}</Table.Td>
                     <Table.Td>{item.in_user_name || '—'}</Table.Td>
-                    <Table.Td>{item.transfer_date}</Table.Td>
+                    <Table.Td>
+                      {item.transfer_date ? String(item.transfer_date).slice(0, 10) : '—'}
+                    </Table.Td>
                     <Table.Td>{item.reason}</Table.Td>
                     <Table.Td>{statusBadge(item.status)}</Table.Td>
                     <Table.Td>
@@ -289,17 +291,19 @@ const TransferPage: React.FC = () => {
               label="调拨日期"
               type="date"
               value={form.transfer_date}
-              onChange={(e) =>
-                setForm((prev) => ({ ...prev, transfer_date: e.currentTarget.value }))
-              }
+              onChange={(e) => {
+                const value = e.currentTarget.value;
+                setForm((prev) => ({ ...prev, transfer_date: value }));
+              }}
               required
             />
             <Textarea
               label="原因"
               value={form.reason}
-              onChange={(e) =>
-                setForm((prev) => ({ ...prev, reason: e.currentTarget.value }))
-              }
+              onChange={(e) => {
+                const value = e.currentTarget.value;
+                setForm((prev) => ({ ...prev, reason: value }));
+              }}
               required
             />
             <Select
