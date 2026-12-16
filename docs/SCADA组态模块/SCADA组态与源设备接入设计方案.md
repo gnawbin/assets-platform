@@ -228,7 +228,7 @@ CREATE TABLE IF NOT EXISTS {schema}.scada_point (
     data_type VARCHAR(16) NOT NULL DEFAULT 'float64',
     access VARCHAR(8) NOT NULL DEFAULT 'r',
     scale NUMERIC(18,6) NOT NULL DEFAULT 1,
-    offset NUMERIC(18,6) NOT NULL DEFAULT 0,
+    "offset" NUMERIC(18,6) NOT NULL DEFAULT 0,  -- OFFSET 是 PG 保留字，列名必须加双引号（列名仍为小写 offset）
     min_value NUMERIC(18,6),
     max_value NUMERIC(18,6),
     deadband NUMERIC(18,6) NOT NULL DEFAULT 0,

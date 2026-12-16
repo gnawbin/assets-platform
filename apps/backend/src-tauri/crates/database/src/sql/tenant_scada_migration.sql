@@ -122,7 +122,9 @@ CREATE TABLE IF NOT EXISTS {schema}.scada_point (
     quantity SMALLINT NOT NULL DEFAULT 1,
     access VARCHAR(8) NOT NULL DEFAULT 'r',
     scale NUMERIC(18,6) NOT NULL DEFAULT 1,
-    offset NUMERIC(18,6) NOT NULL DEFAULT 0,
+    -- OFFSET 是 PostgreSQL 保留字（pg_get_keywords().catcode = 'R'），列名必须加双引号；
+    -- 加引号后列名仍是小写 offset，Rust 侧 FROM/INSERT/UPDATE 引用同样要写成 "offset"
+    "offset" NUMERIC(18,6) NOT NULL DEFAULT 0,
     min_value NUMERIC(18,6),
     max_value NUMERIC(18,6),
     deadband NUMERIC(18,6) NOT NULL DEFAULT 0,

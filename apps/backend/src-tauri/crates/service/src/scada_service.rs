@@ -765,7 +765,7 @@ pub async fn create_point(
     let sql = format!(
         r#"INSERT INTO {}scada_point
         (id, device_id, point_key, point_name, address, address_meta, data_type, quantity, access,
-         scale, offset, min_value, max_value, deadband, unit, precision, poll_interval_ms,
+         scale, "offset", min_value, max_value, deadband, unit, precision, poll_interval_ms,
          enabled, description, revision, deleted, created_by, updated_by)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,1,0,$20,$20)
         RETURNING *"#,
@@ -809,7 +809,7 @@ pub async fn update_point(
     let sql = format!(
         r#"UPDATE {}scada_point SET
             device_id = $2, point_key = $3, point_name = $4, address = $5, address_meta = $6,
-            data_type = $7, quantity = $8, access = $9, scale = $10, offset = $11,
+            data_type = $7, quantity = $8, access = $9, scale = $10, "offset" = $11,
             min_value = $12, max_value = $13, deadband = $14, unit = $15, precision = $16,
             poll_interval_ms = $17, enabled = $18, description = $19, revision = revision + 1,
             updated_by = $20, updated_at = NOW()

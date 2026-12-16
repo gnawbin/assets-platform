@@ -1554,6 +1554,118 @@ mod tests {
         assert!(should_run_init(false, true, true));
     }
 
+    /// 护栏：嵌入式 SQL 脚本不得把 PostgreSQL 保留字当成未加引号的列名
+    ///
+    /// 2026-12-16 踩坑：`tenant_scada_migration.sql` 写过 `offset NUMERIC(18,6)` —— `OFFSET` 是
+    /// PG 保留字（`pg_get_keywords().catcode = 'R'`），未加引号直接让 `CREATE TABLE scada_point`
+    /// 语法错误；而每个 SQL 文件在单事务里执行 → 整份 SCADA 迁移回滚 → 启动时报
+    /// 「数据库初始化部分步骤失败: 租户表结构」。这里按「行首未加引号的标识符 + 常见列类型」
+    /// 的列定义形态扫描全部嵌入脚本，命中保留字即失败（保留字表与
+    /// `crates/service/src/tenant_service.rs::RESERVED_SQL_KEYWORDS` 同源）。
+    #[test]
+    fn embedded_sql_column_names_avoid_pg_reserved_keywords() {
+        const SCRIPTS: [(&str, &str); 13] = [
+            ("gateway_migration.sql", include_str!("sql/gateway_migration.sql")),
+            (
+                "knowledge_module_migration.sql",
+                include_str!("sql/knowledge_module_migration.sql"),
+            ),
+            (
+                "mcp_module_migration.sql",
+                include_str!("sql/mcp_module_migration.sql"),
+            ),
+            (
+                "ops_module_migration.sql",
+                include_str!("sql/ops_module_migration.sql"),
+            ),
+            (
+                "public_initial_data.sql",
+                include_str!("sql/public_initial_data.sql"),
+            ),
+            (
+                "public_migration.sql",
+                include_str!("sql/public_migration.sql"),
+            ),
+            ("public_tables.sql", include_str!("sql/public_tables.sql")),
+            (
+                "task_queue_migration.sql",
+                include_str!("sql/task_queue_migration.sql"),
+            ),
+            (
+                "tenant_initial_data.sql",
+                include_str!("sql/tenant_initial_data.sql"),
+            ),
+            (
+                "tenant_scada_migration.sql",
+                include_str!("sql/tenant_scada_migration.sql"),
+            ),
+            ("tenant_tables.sql", include_str!("sql/tenant_tables.sql")),
+            (
+                "tenant_workflow_migration.sql",
+                include_str!("sql/tenant_workflow_migration.sql"),
+            ),
+            (
+                "terminal_module_migration.sql",
+                include_str!("sql/terminal_module_migration.sql"),
+            ),
+        ];
+
+        const RESERVED_SQL_KEYWORDS: &str =
+            "all analyse analyze and any array as asc asymmetric both case cast \
+             check collate collation column concurrently constraint create cross current_catalog \
+             current_date current_role current_schema current_time current_timestamp current_user \
+             default deferrable desc distinct do else end except false fetch for foreign freeze \
+             from full grant group having ilike in initially inner intersect into is isnull join \
+             lateral leading left like limit localtime localtimestamp natural not notnull null \
+             offset on only or order outer overlaps placing primary references returning right \
+             select session_user similar some symmetric table tablesample then to trailing true \
+             union unique user using variadic verbose when where window with";
+
+        // 只扫描列定义形态：行首未加引号的标识符 + 常见列类型
+        const COLUMN_TYPES: [&str; 27] = [
+            "bigint", "bigserial", "varchar", "text", "jsonb", "boolean", "smallint", "integer",
+            "int", "numeric", "decimal", "timestamptz", "timestamp", "uuid", "real", "double",
+            "bytea", "date", "time", "char", "serial", "bool", "int2", "int4", "int8", "float4",
+            "float8",
+        ];
+
+        let mut offenders = Vec::new();
+        for (file, sql) in SCRIPTS {
+            for (idx, line) in sql.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("--") {
+                    continue;
+                }
+                let mut parts = trimmed.split_whitespace();
+                let (Some(ident), Some(type_token)) = (parts.next(), parts.next()) else {
+                    continue;
+                };
+                // 带引号的标识符（"offset"）已安全；只检查裸标识符（未加引号会被折叠成小写）
+                if !ident
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                {
+                    continue;
+                }
+                let type_name = type_token
+                    .trim_end_matches(|c| c == ',' || c == '(')
+                    .to_ascii_lowercase();
+                if !COLUMN_TYPES.contains(&type_name.as_str()) {
+                    continue;
+                }
+                if RESERVED_SQL_KEYWORDS.split_whitespace().any(|k| k == ident) {
+                    offenders.push(format!("{file}:{}: {trimmed}", idx + 1));
+                }
+            }
+        }
+
+        assert!(
+            offenders.is_empty(),
+            "以下 SQL 列定义把 PostgreSQL 保留字用作未加引号的列名（会报 syntax error，必须加双引号）:\n{}",
+            offenders.join("\n")
+        );
+    }
+
     #[test]
     fn test_postgres_config_default() {
         let config = PostgresConfig::default();

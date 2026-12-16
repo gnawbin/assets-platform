@@ -68,9 +68,12 @@ async fn cleanup_all_tenants() -> Result<(), String> {
 pub async fn cleanup_tenant_once() -> Result<(u64, u64, u64), String> {
     let pool = database::get_write_pool().map_err(|err| format!("数据库连接失败: {}", err))?;
     let prefix = database::schema_prefix();
-    let batch_days = env_days("SCADA_RETENTION_INGEST_BATCH_DAYS", 7) as f64;
-    let sync_days = env_days("SCADA_RETENTION_SYNC_LOG_DAYS", 90) as f64;
-    let alarm_days = env_days("SCADA_RETENTION_ALARM_DAYS", 180) as f64;
+    // make_interval(days => int) 的 days 是 int4，不能绑 f64（double precision 没有到 int 的隐式转换，
+    // 会报 `function make_interval(days => double precision) does not exist`）；
+    // env_days 已 clamp 到 1..=3650，转 i32 安全。
+    let batch_days = env_days("SCADA_RETENTION_INGEST_BATCH_DAYS", 7) as i32;
+    let sync_days = env_days("SCADA_RETENTION_SYNC_LOG_DAYS", 90) as i32;
+    let alarm_days = env_days("SCADA_RETENTION_ALARM_DAYS", 180) as i32;
     let mut tx = pool
         .begin()
         .await
