@@ -961,3 +961,18 @@ WHERE m.id IN (240, 241, 242, 243)
         AND (rm.deleted IS NULL OR rm.deleted = 0)
   );
 
+
+
+-- ==============================
+-- 「维修流程」菜单（id=23）指向修正
+-- 原先指向 /process/maintenance 占位页（前端只有「页面建设中」），
+-- 改为已实现的维修管理页 /process/repair（与 /process 总览卡片、按钮 274/275/139/140/141 一致）；
+-- 同时把孤儿权限点 process:maintenance:list 修正为后端 authz 实际校验的 process:repair:list。
+-- 带 path 条件：只修仍指向旧占位页的行，不覆盖管理员手工调整过的菜单。
+-- ==============================
+UPDATE public.sys_menu
+SET path = '/process/repair',
+    component = '/process/repair/page',
+    perms = 'process:repair:list',
+    updated_at = NOW()
+WHERE id = 23 AND path = '/process/maintenance';

@@ -319,11 +319,11 @@ pub struct AuthPrincipal {
 | 软件资产 | `asset:software:list` / `add` / `edit` / `delete` / `export` |
 | 流程-领用 | `process:receive:add` / `approve` / `delete` |
 | 流程-调拨 | `process:transfer:list` / `add` / `approve` / `delete` |
-| 流程-维修 | `process:repair:add` / `complete` / `delete` |
+| 流程-维修 | `process:repair:list` / `add` / `edit` / `delete` |
 | 流程-报废 | `process:scrap:list` / `add` / `approve` / `delete` |
 | 流程-采购 | `process:purchase:add` / `approve` / `delete` |
 | 流程-归还 | `process:return:list` / `add` / `confirm` / `delete` |
-| 流程-总览 | `process:all:list`、`process:approval:list`、`process:maintenance:list` |
+| 流程-总览 | `process:all:list`、`process:approval:list` |
 | 运维采集 | `ops:connection:list` / `create` / `update` / `delete` / `test` / `collect`、`ops:link:bind`、`ops:resource:list` |
 | 统计报表 | `statistics:assets:list` / `department` / `license` / `maintenance` / `status` / `export` |
 | 系统管理 | `system:user:list`、`system:tenant:list/add/edit/delete`、`system:department:list`、`system:permission:list`、`system:log:list`、`system:numbering:list` |

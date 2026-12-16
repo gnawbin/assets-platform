@@ -108,8 +108,28 @@ const PurchasePage: React.FC = () => {
     };
 
     const handleSubmit = async () => {
-        if (!form.asset_name || !form.category_id || !form.quantity || !form.apply_user || !form.dept_id || !form.reason) {
-            notifyError('请填写必填字段');
+        if (!form.asset_name.trim()) {
+            notifyError('请填写资产名称');
+            return;
+        }
+        if (!form.category_id) {
+            notifyError('请选择分类');
+            return;
+        }
+        if (!form.quantity) {
+            notifyError('请填写数量');
+            return;
+        }
+        if (!form.dept_id) {
+            notifyError('请选择申请部门');
+            return;
+        }
+        if (!form.apply_user) {
+            notifyError('请选择申请人');
+            return;
+        }
+        if (!form.reason.trim()) {
+            notifyError('请填写采购原因');
             return;
         }
 
@@ -180,10 +200,9 @@ const PurchasePage: React.FC = () => {
                         <Table striped highlightOnHover>
                             <Table.Thead>
                                 <Table.Tr>
-                                    <Table.Th>ID</Table.Th>
                                     <Table.Th>采购编号</Table.Th>
                                     <Table.Th>资产名称</Table.Th>
-                                    <Table.Th>分类ID</Table.Th>
+                                    <Table.Th>分类</Table.Th>
                                     <Table.Th>数量</Table.Th>
                                     <Table.Th>申请人</Table.Th>
                                     <Table.Th>部门</Table.Th>
@@ -194,13 +213,12 @@ const PurchasePage: React.FC = () => {
                             <Table.Tbody>
                                 {purchases.map((item) => (
                                     <Table.Tr key={item.id}>
-                                        <Table.Td>{item.id}</Table.Td>
                                         <Table.Td>{item.purchase_no}</Table.Td>
                                         <Table.Td>{item.asset_name}</Table.Td>
-                                        <Table.Td>{item.category_id}</Table.Td>
+                                        <Table.Td>{item.category_name || '—'}</Table.Td>
                                         <Table.Td>{item.quantity}</Table.Td>
-                                        <Table.Td>{item.apply_user}</Table.Td>
-                                        <Table.Td>{item.dept_id}</Table.Td>
+                                        <Table.Td>{item.apply_user_name || '—'}</Table.Td>
+                                        <Table.Td>{item.dept_name || '—'}</Table.Td>
                                         <Table.Td>{statusBadge(item.status)}</Table.Td>
                                         <Table.Td>
                                             <Group gap="xs">
@@ -285,10 +303,10 @@ const PurchasePage: React.FC = () => {
                                 departmentId={form.dept_id ? String(form.dept_id) : null}
                                 userId={form.apply_user ? String(form.apply_user) : null}
                                 onDepartmentChange={(deptId) =>
-                                    setForm({ ...form, dept_id: deptId ?? '' })
+                                    setForm((prev) => ({ ...prev, dept_id: deptId ?? '' }))
                                 }
                                 onUserChange={(userId) =>
-                                    setForm({ ...form, apply_user: userId ?? '' })
+                                    setForm((prev) => ({ ...prev, apply_user: userId ?? '' }))
                                 }
                                 userLabel="选择申请人"
                             />

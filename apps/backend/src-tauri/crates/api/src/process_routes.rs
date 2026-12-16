@@ -6,9 +6,11 @@ use axum::{extract::Path, Json};
 use serde::Deserialize;
 
 use service::process_service::{
-    AssetPurchaseInput, AssetPurchaseUpdateInput, AssetReceiveInput, AssetReceiveUpdateInput,
-    AssetRepairInput, AssetRepairUpdateInput, AssetReturnInput, AssetReturnUpdateInput,
-    AssetScrapInput, AssetScrapUpdateInput, AssetTransferInput, AssetTransferUpdateInput,
+    AssetPurchaseInput, AssetPurchaseUpdateInput, AssetPurchaseView, AssetReceiveInput,
+    AssetReceiveUpdateInput, AssetReceiveView, AssetRepairInput, AssetRepairUpdateInput,
+    AssetRepairView, AssetReturnInput, AssetReturnUpdateInput, AssetReturnView, AssetScrapInput,
+    AssetScrapUpdateInput, AssetScrapView, AssetTransferInput, AssetTransferUpdateInput,
+    AssetTransferView,
 };
 
 use database::models::{
@@ -19,19 +21,19 @@ use super::response::{ApiError, ApiResponse};
 
 // ======================== 领用管理 ========================
 
-/// 获取所有领用记录
+/// 获取所有领用记录（列表带 资产名称 / 领用人 / 领用部门 可读字段）
 #[utoipa::path(
     get,
     path = "/api/process/receive",
     tag = "流程管理-领用",
     security(("bearer_auth" = [])),
     responses(
-        (status = 200, description = "领用记录", body = ApiResponse<Vec<database::models::AssetReceive>>),
+        (status = 200, description = "领用记录", body = ApiResponse<Vec<AssetReceiveView>>),
         (status = 401, description = "未认证", body = ApiError),
         (status = 500, description = "服务端错误", body = ApiError),
     )
 )]
-pub async fn get_receives() -> Result<Json<ApiResponse<Vec<AssetReceive>>>, ApiError> {
+pub async fn get_receives() -> Result<Json<ApiResponse<Vec<AssetReceiveView>>>, ApiError> {
     match service::process_service::get_receives().await {
         Ok(data) => Ok(Json(ApiResponse::success(data))),
         Err(e) => Err(ApiError::internal_error(e)),
@@ -109,19 +111,19 @@ pub async fn delete_receive(Path(id): Path<String>) -> Result<Json<ApiResponse<(
 
 // ======================== 归还管理 ========================
 
-/// 获取所有归还记录
+/// 获取所有归还记录（列表带 领用编号 / 资产名称 / 归还人姓名 可读字段）
 #[utoipa::path(
     get,
     path = "/api/process/return",
     tag = "流程管理-归还",
     security(("bearer_auth" = [])),
     responses(
-        (status = 200, description = "归还记录", body = ApiResponse<Vec<database::models::AssetReturn>>),
+        (status = 200, description = "归还记录", body = ApiResponse<Vec<AssetReturnView>>),
         (status = 401, description = "未认证", body = ApiError),
         (status = 500, description = "服务端错误", body = ApiError),
     )
 )]
-pub async fn get_returns() -> Result<Json<ApiResponse<Vec<AssetReturn>>>, ApiError> {
+pub async fn get_returns() -> Result<Json<ApiResponse<Vec<AssetReturnView>>>, ApiError> {
     match service::process_service::get_returns().await {
         Ok(data) => Ok(Json(ApiResponse::success(data))),
         Err(e) => Err(ApiError::internal_error(e)),
@@ -199,19 +201,19 @@ pub async fn delete_return(Path(id): Path<String>) -> Result<Json<ApiResponse<()
 
 // ======================== 调拨管理 ========================
 
-/// 获取所有调拨记录
+/// 获取所有调拨记录（列表带 资产名称 / 调出调入部门 / 调出调入人 可读字段）
 #[utoipa::path(
     get,
     path = "/api/process/transfer",
     tag = "流程管理-调拨",
     security(("bearer_auth" = [])),
     responses(
-        (status = 200, description = "调拨记录", body = ApiResponse<Vec<database::models::AssetTransfer>>),
+        (status = 200, description = "调拨记录", body = ApiResponse<Vec<AssetTransferView>>),
         (status = 401, description = "未认证", body = ApiError),
         (status = 500, description = "服务端错误", body = ApiError),
     )
 )]
-pub async fn get_transfers() -> Result<Json<ApiResponse<Vec<AssetTransfer>>>, ApiError> {
+pub async fn get_transfers() -> Result<Json<ApiResponse<Vec<AssetTransferView>>>, ApiError> {
     match service::process_service::get_transfers().await {
         Ok(data) => Ok(Json(ApiResponse::success(data))),
         Err(e) => Err(ApiError::internal_error(e)),
@@ -289,19 +291,19 @@ pub async fn delete_transfer(Path(id): Path<String>) -> Result<Json<ApiResponse<
 
 // ======================== 维修管理 ========================
 
-/// 获取所有维修记录
+/// 获取所有维修记录（列表带 资产名称 / 维修人 / 维修部门 可读字段）
 #[utoipa::path(
     get,
     path = "/api/process/repair",
     tag = "流程管理-维修",
     security(("bearer_auth" = [])),
     responses(
-        (status = 200, description = "维修记录", body = ApiResponse<Vec<database::models::AssetRepair>>),
+        (status = 200, description = "维修记录", body = ApiResponse<Vec<AssetRepairView>>),
         (status = 401, description = "未认证", body = ApiError),
         (status = 500, description = "服务端错误", body = ApiError),
     )
 )]
-pub async fn get_repairs() -> Result<Json<ApiResponse<Vec<AssetRepair>>>, ApiError> {
+pub async fn get_repairs() -> Result<Json<ApiResponse<Vec<AssetRepairView>>>, ApiError> {
     match service::process_service::get_repairs().await {
         Ok(data) => Ok(Json(ApiResponse::success(data))),
         Err(e) => Err(ApiError::internal_error(e)),
@@ -379,19 +381,19 @@ pub async fn delete_repair(Path(id): Path<String>) -> Result<Json<ApiResponse<()
 
 // ======================== 报废管理 ========================
 
-/// 获取所有报废记录
+/// 获取所有报废记录（列表带 资产名称 / 处理人姓名 可读字段）
 #[utoipa::path(
     get,
     path = "/api/process/scrap",
     tag = "流程管理-报废",
     security(("bearer_auth" = [])),
     responses(
-        (status = 200, description = "报废记录", body = ApiResponse<Vec<database::models::AssetScrap>>),
+        (status = 200, description = "报废记录", body = ApiResponse<Vec<AssetScrapView>>),
         (status = 401, description = "未认证", body = ApiError),
         (status = 500, description = "服务端错误", body = ApiError),
     )
 )]
-pub async fn get_scraps() -> Result<Json<ApiResponse<Vec<AssetScrap>>>, ApiError> {
+pub async fn get_scraps() -> Result<Json<ApiResponse<Vec<AssetScrapView>>>, ApiError> {
     match service::process_service::get_scraps().await {
         Ok(data) => Ok(Json(ApiResponse::success(data))),
         Err(e) => Err(ApiError::internal_error(e)),
@@ -469,19 +471,19 @@ pub async fn delete_scrap(Path(id): Path<String>) -> Result<Json<ApiResponse<()>
 
 // ======================== 采购管理 ========================
 
-/// 获取所有采购记录
+/// 获取所有采购记录（列表带 分类名称 / 申请人 / 申请部门 可读字段）
 #[utoipa::path(
     get,
     path = "/api/process/purchase",
     tag = "流程管理-采购",
     security(("bearer_auth" = [])),
     responses(
-        (status = 200, description = "采购记录", body = ApiResponse<Vec<database::models::AssetPurchase>>),
+        (status = 200, description = "采购记录", body = ApiResponse<Vec<AssetPurchaseView>>),
         (status = 401, description = "未认证", body = ApiError),
         (status = 500, description = "服务端错误", body = ApiError),
     )
 )]
-pub async fn get_purchases() -> Result<Json<ApiResponse<Vec<AssetPurchase>>>, ApiError> {
+pub async fn get_purchases() -> Result<Json<ApiResponse<Vec<AssetPurchaseView>>>, ApiError> {
     match service::process_service::get_purchases().await {
         Ok(data) => Ok(Json(ApiResponse::success(data))),
         Err(e) => Err(ApiError::internal_error(e)),

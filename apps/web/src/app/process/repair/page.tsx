@@ -177,11 +177,11 @@ const RepairPage: React.FC = () => {
                         <Table striped highlightOnHover>
                             <Table.Thead>
                                 <Table.Tr>
-                                    <Table.Th>ID</Table.Th>
                                     <Table.Th>维修编号</Table.Th>
-                                    <Table.Th>资产ID</Table.Th>
+                                    <Table.Th>资产名称</Table.Th>
                                     <Table.Th>故障描述</Table.Th>
                                     <Table.Th>维修类型</Table.Th>
+                                    <Table.Th>维修人</Table.Th>
                                     <Table.Th>申请日期</Table.Th>
                                     <Table.Th>状态</Table.Th>
                                     <Table.Th>操作</Table.Th>
@@ -190,11 +190,11 @@ const RepairPage: React.FC = () => {
                             <Table.Tbody>
                                 {repairs.map((item) => (
                                     <Table.Tr key={item.id}>
-                                        <Table.Td>{item.id}</Table.Td>
                                         <Table.Td>{item.repair_no}</Table.Td>
-                                        <Table.Td>{item.asset_id}</Table.Td>
+                                        <Table.Td>{item.asset_name || '—'}</Table.Td>
                                         <Table.Td>{item.fault_desc}</Table.Td>
                                         <Table.Td>{item.repair_type === 0 ? '内部维修' : '外部维修'}</Table.Td>
+                                        <Table.Td>{item.repair_user_name || '—'}</Table.Td>
                                         <Table.Td>{item.apply_date}</Table.Td>
                                         <Table.Td>{statusBadge(item.status)}</Table.Td>
                                         <Table.Td>
@@ -258,10 +258,10 @@ const RepairPage: React.FC = () => {
                                 departmentId={form.repair_dept_id ? String(form.repair_dept_id) : null}
                                 userId={form.repair_user_id ? String(form.repair_user_id) : null}
                                 onDepartmentChange={(deptId) =>
-                                    setForm({ ...form, repair_dept_id: deptId ?? '' })
+                                    setForm((prev) => ({ ...prev, repair_dept_id: deptId ?? '' }))
                                 }
                                 onUserChange={(userId) =>
-                                    setForm({ ...form, repair_user_id: userId ?? '' })
+                                    setForm((prev) => ({ ...prev, repair_user_id: userId ?? '' }))
                                 }
                                 userLabel="选择维修人"
                             />

@@ -85,8 +85,24 @@ const ReceivePage: React.FC = () => {
     };
 
     const handleSubmit = async () => {
-        if (!form.asset_id || !form.user_id || !form.department_id || !form.receive_date || !form.reason) {
-            notifyError('请填写必填字段');
+        if (!form.asset_id) {
+            notifyError('请选择资产');
+            return;
+        }
+        if (!form.user_id) {
+            notifyError('请选择领用人');
+            return;
+        }
+        if (!form.department_id) {
+            notifyError('请选择领用部门（所选用户未归属部门时请手动选择）');
+            return;
+        }
+        if (!form.receive_date) {
+            notifyError('请选择领用日期');
+            return;
+        }
+        if (!form.reason.trim()) {
+            notifyError('请填写领用原因');
             return;
         }
 
@@ -156,11 +172,10 @@ const ReceivePage: React.FC = () => {
                         <Table striped highlightOnHover>
                             <Table.Thead>
                                 <Table.Tr>
-                                    <Table.Th>ID</Table.Th>
                                     <Table.Th>领用编号</Table.Th>
-                                    <Table.Th>资产ID</Table.Th>
-                                    <Table.Th>用户ID</Table.Th>
-                                    <Table.Th>部门ID</Table.Th>
+                                    <Table.Th>资产名称</Table.Th>
+                                    <Table.Th>领用人</Table.Th>
+                                    <Table.Th>领用部门</Table.Th>
                                     <Table.Th>领用日期</Table.Th>
                                     <Table.Th>原因</Table.Th>
                                     <Table.Th>状态</Table.Th>
@@ -170,11 +185,10 @@ const ReceivePage: React.FC = () => {
                             <Table.Tbody>
                                 {receives.map((item) => (
                                     <Table.Tr key={item.id}>
-                                        <Table.Td>{item.id}</Table.Td>
                                         <Table.Td>{item.receive_no}</Table.Td>
-                                        <Table.Td>{item.asset_id}</Table.Td>
-                                        <Table.Td>{item.user_id}</Table.Td>
-                                        <Table.Td>{item.department_id}</Table.Td>
+                                        <Table.Td>{item.asset_name || '—'}</Table.Td>
+                                        <Table.Td>{item.user_name || '—'}</Table.Td>
+                                        <Table.Td>{item.department_name || '—'}</Table.Td>
                                         <Table.Td>{item.receive_date}</Table.Td>
                                         <Table.Td>{item.reason}</Table.Td>
                                         <Table.Td>{statusBadge(item.status)}</Table.Td>
@@ -218,7 +232,7 @@ const ReceivePage: React.FC = () => {
                             <AssetSelect
                                 mode="single"
                                 value={form.asset_id}
-                                onChange={(id) => setForm({ ...form, asset_id: id ?? '' })}
+                                onChange={(id) => setForm((prev) => ({ ...prev, asset_id: id ?? '' }))}
                                 label="选择资产"
                             />
                         </div>
@@ -226,29 +240,32 @@ const ReceivePage: React.FC = () => {
                         <div>
                             <Text size="sm" fw={500} mb={4}>选择用户</Text>
                             <DepartmentUserSelect
-                                departmentId={form.department_id}
-                                userId={form.user_id}
+                                departmentId={form.department_id ? String(form.department_id) : null}
+                                userId={form.user_id ? String(form.user_id) : null}
                                 onDepartmentChange={(deptId) =>
-                                    setForm({ ...form, department_id: deptId ?? '' })
+                                    setForm((prev) => ({ ...prev, department_id: deptId ?? '' }))
                                 }
                                 onUserChange={(userId) =>
-                                    setForm({ ...form, user_id: userId ?? '' })
+                                    setForm((prev) => ({ ...prev, user_id: userId ?? '' }))
                                 }
                             />
                         </div>
-
 
                         <TextInput
                             label="领用日期"
                             type="date"
                             value={form.receive_date}
-                            onChange={(e) => setForm({ ...form, receive_date: e.currentTarget.value })}
+                            onChange={(e) =>
+                                setForm((prev) => ({ ...prev, receive_date: e.currentTarget.value }))
+                            }
                             required
                         />
                         <Textarea
                             label="原因"
                             value={form.reason}
-                            onChange={(e) => setForm({ ...form, reason: e.currentTarget.value })}
+                            onChange={(e) =>
+                                setForm((prev) => ({ ...prev, reason: e.currentTarget.value }))
+                            }
                             required
                         />
                         <Select
@@ -260,7 +277,9 @@ const ReceivePage: React.FC = () => {
                                 { value: '3', label: '已完成' },
                             ]}
                             value={String(form.status ?? 0)}
-                            onChange={(v) => setForm({ ...form, status: v ? parseInt(v) : 0 })}
+                            onChange={(v) =>
+                                setForm((prev) => ({ ...prev, status: v ? parseInt(v) : 0 }))
+                            }
                         />
                         <Group justify="flex-end" mt="md">
                             <Button variant="default" onClick={() => setModalOpened(false)}>

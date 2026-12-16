@@ -36,7 +36,6 @@ const ReturnPage: React.FC = () => {
   const [modalOpened, setModalOpened] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<AssetReturnInput>({
-    receive_id: '',
     asset_id: '',
     user_id: '',
     return_date: '',
@@ -63,7 +62,6 @@ const ReturnPage: React.FC = () => {
   const openCreateModal = () => {
     setEditingId(null);
     setForm({
-      receive_id: '',
       asset_id: '',
       user_id: '',
       return_date: new Date().toISOString().split('T')[0],
@@ -78,7 +76,6 @@ const ReturnPage: React.FC = () => {
   const openEditModal = (item: AssetReturn) => {
     setEditingId(item.id);
     setForm({
-      receive_id: item.receive_id,
       asset_id: item.asset_id,
       user_id: item.user_id,
       return_date: item.return_date,
@@ -91,7 +88,7 @@ const ReturnPage: React.FC = () => {
   };
 
   const handleSubmit = async () => {
-    if (!form.receive_id || !form.asset_id || !form.user_id || !form.return_date || !form.confirm_by) {
+    if (!form.asset_id || !form.user_id || !form.return_date || !form.confirm_by) {
       notifyError('请填写必填字段');
       return;
     }
@@ -161,11 +158,10 @@ const ReturnPage: React.FC = () => {
             <Table striped highlightOnHover>
               <Table.Thead>
                 <Table.Tr>
-                  <Table.Th>ID</Table.Th>
                   <Table.Th>归还编号</Table.Th>
-                  <Table.Th>领用ID</Table.Th>
-                  <Table.Th>资产ID</Table.Th>
-                  <Table.Th>用户ID</Table.Th>
+                  <Table.Th>领用编号</Table.Th>
+                  <Table.Th>资产名称</Table.Th>
+                  <Table.Th>归还人</Table.Th>
                   <Table.Th>归还日期</Table.Th>
                   <Table.Th>资产状态</Table.Th>
                   <Table.Th>备注</Table.Th>
@@ -175,11 +171,10 @@ const ReturnPage: React.FC = () => {
               <Table.Tbody>
                 {returns.map((item) => (
                   <Table.Tr key={item.id}>
-                    <Table.Td>{item.id}</Table.Td>
                     <Table.Td>{item.return_no}</Table.Td>
-                    <Table.Td>{item.receive_id}</Table.Td>
-                    <Table.Td>{item.asset_id}</Table.Td>
-                    <Table.Td>{item.user_id}</Table.Td>
+                    <Table.Td>{item.receive_no || '—'}</Table.Td>
+                    <Table.Td>{item.asset_name || '—'}</Table.Td>
+                    <Table.Td>{item.user_name || '—'}</Table.Td>
                     <Table.Td>{item.return_date}</Table.Td>
                     <Table.Td>{statusBadge(item.asset_status)}</Table.Td>
                     <Table.Td>{item.remark}</Table.Td>
@@ -218,13 +213,6 @@ const ReturnPage: React.FC = () => {
           size="lg"
         >
           <Stack gap="md">
-            <TextInput
-              label="领用ID"
-              type="number"
-              value={form.receive_id || ''}
-              onChange={(e) => setForm({ ...form, receive_id: e.currentTarget.value })}
-              required
-            />
             <div>
               <Text size="sm" fw={500} mb={4}>选择资产</Text>
               <AssetSelect
@@ -238,10 +226,11 @@ const ReturnPage: React.FC = () => {
               <Text size="sm" fw={500} mb={4}>选择用户</Text>
               <DepartmentUserSelect
                 departmentId={null}
+                hideDepartment
                 userId={form.user_id ? String(form.user_id) : null}
                 onDepartmentChange={() => { }}
                 onUserChange={(userId) =>
-                  setForm({ ...form, user_id: userId ?? '' })
+                  setForm((prev) => ({ ...prev, user_id: userId ?? '' }))
                 }
                 userLabel="选择用户"
               />
@@ -272,10 +261,11 @@ const ReturnPage: React.FC = () => {
               <Text size="sm" fw={500} mb={4}>确认人</Text>
               <DepartmentUserSelect
                 departmentId={null}
+                hideDepartment
                 userId={form.confirm_by ? String(form.confirm_by) : null}
                 onDepartmentChange={() => { }}
                 onUserChange={(userId) =>
-                  setForm({ ...form, confirm_by: userId ?? '' })
+                  setForm((prev) => ({ ...prev, confirm_by: userId ?? '' }))
                 }
                 userLabel="选择确认人"
               />

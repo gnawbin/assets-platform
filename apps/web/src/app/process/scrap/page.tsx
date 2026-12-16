@@ -153,11 +153,11 @@ const ScrapPage: React.FC = () => {
             <Table striped highlightOnHover>
               <Table.Thead>
                 <Table.Tr>
-                  <Table.Th>ID</Table.Th>
                   <Table.Th>报废编号</Table.Th>
-                  <Table.Th>资产ID</Table.Th>
+                  <Table.Th>资产名称</Table.Th>
                   <Table.Th>原因</Table.Th>
                   <Table.Th>报废日期</Table.Th>
+                  <Table.Th>处理人</Table.Th>
                   <Table.Th>状态</Table.Th>
                   <Table.Th>操作</Table.Th>
                 </Table.Tr>
@@ -165,11 +165,11 @@ const ScrapPage: React.FC = () => {
               <Table.Tbody>
                 {scraps.map((item) => (
                   <Table.Tr key={item.id}>
-                    <Table.Td>{item.id}</Table.Td>
                     <Table.Td>{item.scrap_no}</Table.Td>
-                    <Table.Td>{item.asset_id}</Table.Td>
+                    <Table.Td>{item.asset_name || '—'}</Table.Td>
                     <Table.Td>{item.reason}</Table.Td>
                     <Table.Td>{item.scrap_date}</Table.Td>
+                    <Table.Td>{item.handle_user_name || '—'}</Table.Td>
                     <Table.Td>{statusBadge(item.status)}</Table.Td>
                     <Table.Td>
                       <Group gap="xs">
@@ -232,10 +232,11 @@ const ScrapPage: React.FC = () => {
               <Text size="sm" fw={500} mb={4}>处理人</Text>
               <DepartmentUserSelect
                 departmentId={null}
+                hideDepartment
                 userId={form.handle_user ? String(form.handle_user) : null}
                 onDepartmentChange={() => { }}
                 onUserChange={(userId) =>
-                  setForm({ ...form, handle_user: userId ?? '' })
+                  setForm((prev) => ({ ...prev, handle_user: userId ?? '' }))
                 }
                 userLabel="选择处理人"
               />
