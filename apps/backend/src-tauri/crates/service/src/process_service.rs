@@ -23,7 +23,8 @@ pub struct AssetReceiveInput {
     pub department_id: i64,
     pub receive_date: String,
     pub reason: String,
-    pub status: Option<i8>,
+    /// 状态小码：对应 SMALLINT 列，必须用 i16（sqlx 把 i8 映射成 PG 的 "char"）
+    pub status: Option<i16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
@@ -36,7 +37,7 @@ pub struct AssetReceiveUpdateInput {
     pub department_id: i64,
     pub receive_date: String,
     pub reason: String,
-    pub status: Option<i8>,
+    pub status: Option<i16>,
 }
 
 /// 领用记录列表视图（列表展示用：雪花 ID 列替换为可读名称）
@@ -59,7 +60,7 @@ pub struct AssetReceiveView {
     pub department_name: String,
     pub receive_date: chrono::DateTime<chrono::Utc>,
     pub reason: String,
-    pub status: i8,
+    pub status: i16,
     #[serde(serialize_with = "database::models::opt_i64_to_string")]
     pub approve_by: Option<i64>,
     pub approve_time: Option<chrono::DateTime<chrono::Utc>>,
@@ -242,7 +243,7 @@ pub struct AssetReturnInput {
     #[serde(deserialize_with = "database::models::i64_from_string")]
     pub user_id: i64,
     pub return_date: String,
-    pub asset_status: Option<i8>,
+    pub asset_status: Option<i16>,
     pub remark: Option<String>,
     #[serde(deserialize_with = "database::models::i64_from_string")]
     pub confirm_by: i64,
@@ -262,7 +263,7 @@ pub struct AssetReturnUpdateInput {
     #[serde(deserialize_with = "database::models::i64_from_string")]
     pub user_id: i64,
     pub return_date: String,
-    pub asset_status: Option<i8>,
+    pub asset_status: Option<i16>,
     pub remark: Option<String>,
     #[serde(deserialize_with = "database::models::i64_from_string")]
     pub confirm_by: i64,
@@ -292,7 +293,7 @@ pub struct AssetReturnView {
     /// 归还人姓名（LEFT JOIN public.sys_user：real_name 优先，退回 username）
     pub user_name: String,
     pub return_date: chrono::DateTime<chrono::Utc>,
-    pub asset_status: i8,
+    pub asset_status: i16,
     pub remark: Option<String>,
     #[serde(serialize_with = "database::models::i64_to_string")]
     pub confirm_by: i64,
@@ -513,7 +514,7 @@ pub struct AssetTransferInput {
     pub in_user_id: i64,
     pub transfer_date: String,
     pub reason: String,
-    pub status: Option<i8>,
+    pub status: Option<i16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
@@ -530,7 +531,7 @@ pub struct AssetTransferUpdateInput {
     pub in_user_id: i64,
     pub transfer_date: String,
     pub reason: String,
-    pub status: Option<i8>,
+    pub status: Option<i16>,
 }
 
 /// 调拨记录列表视图（列表展示用：雪花 ID 列替换为可读名称）
@@ -561,7 +562,7 @@ pub struct AssetTransferView {
     pub in_user_name: String,
     pub transfer_date: chrono::DateTime<chrono::Utc>,
     pub reason: String,
-    pub status: i8,
+    pub status: i16,
     #[serde(serialize_with = "database::models::opt_i64_to_string")]
     pub approve_by: Option<i64>,
     pub approve_time: Option<chrono::DateTime<chrono::Utc>>,
@@ -743,13 +744,13 @@ pub struct AssetRepairInput {
     #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub repair_dept_id: Option<i64>,
     pub repair_file_url: Option<String>,
-    pub repair_type: Option<i8>,
+    pub repair_type: Option<i16>,
     pub vendor: Option<String>,
     pub cost: Option<f64>,
     pub apply_date: String,
     pub repair_date: Option<String>,
     pub finish_date: Option<String>,
-    pub status: Option<i8>,
+    pub status: Option<i16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
@@ -763,13 +764,13 @@ pub struct AssetRepairUpdateInput {
     #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub repair_dept_id: Option<i64>,
     pub repair_file_url: Option<String>,
-    pub repair_type: Option<i8>,
+    pub repair_type: Option<i16>,
     pub vendor: Option<String>,
     pub cost: Option<f64>,
     pub apply_date: String,
     pub repair_date: Option<String>,
     pub finish_date: Option<String>,
-    pub status: Option<i8>,
+    pub status: Option<i16>,
 }
 
 /// 维修记录列表视图（列表展示用：雪花 ID 列替换为可读名称）
@@ -793,13 +794,13 @@ pub struct AssetRepairView {
     /// 维修部门名称（LEFT JOIN public.sys_department）
     pub repair_dept_name: String,
     pub repair_file_url: Option<String>,
-    pub repair_type: i8,
+    pub repair_type: i16,
     pub vendor: Option<String>,
     pub cost: Option<f64>,
     pub apply_date: chrono::DateTime<chrono::Utc>,
     pub repair_date: Option<chrono::DateTime<chrono::Utc>>,
     pub finish_date: Option<chrono::DateTime<chrono::Utc>>,
-    pub status: i8,
+    pub status: i16,
     #[serde(serialize_with = "database::models::opt_i64_to_string")]
     pub created_by: Option<i64>,
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -865,8 +866,8 @@ pub async fn insert_repair(input: AssetRepairInput) -> Result<AssetRepair, Strin
     let sql = format!(
         r#"
         INSERT INTO {}asset_repair (id, repair_no, asset_id, fault_desc, repair_desc, repair_user_id, repair_dept_id, repair_file_url, repair_type, vendor, cost, apply_date, repair_date, finish_date, status, created_by, created_at, updated_by, updated_at, deleted)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::timestamptz, $13::timestamptz, $14::timestamptz, $15, $16, NOW(), $16, NOW(), 0)
-        RETURNING id, repair_no, asset_id, fault_desc, repair_desc, repair_user_id, repair_dept_id, repair_file_url, repair_type, vendor, cost, apply_date, repair_date, finish_date, status, created_by, created_at, updated_by, updated_at, deleted
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::numeric, $12::timestamptz, $13::timestamptz, $14::timestamptz, $15, $16, NOW(), $16, NOW(), 0)
+        RETURNING id, repair_no, asset_id, fault_desc, repair_desc, repair_user_id, repair_dept_id, repair_file_url, repair_type, vendor, cost::float8 AS cost, apply_date, repair_date, finish_date, status, created_by, created_at, updated_by, updated_at, deleted
         "#,
         prefix
     );
@@ -913,12 +914,12 @@ pub async fn update_repair(id: i64, input: AssetRepairUpdateInput) -> Result<Ass
         UPDATE {}asset_repair SET
             asset_id = $2, fault_desc = $3, repair_desc = $4,
             repair_user_id = $5, repair_dept_id = $6, repair_file_url = $7,
-            repair_type = $8, vendor = $9, cost = $10,
+            repair_type = $8, vendor = $9, cost = $10::numeric,
             apply_date = $11::timestamptz, repair_date = $12::timestamptz,
             finish_date = $13::timestamptz, status = $14,
             updated_by = $15, updated_at = NOW()
         WHERE id = $1 AND deleted = 0
-        RETURNING id, repair_no, asset_id, fault_desc, repair_desc, repair_user_id, repair_dept_id, repair_file_url, repair_type, vendor, cost, apply_date, repair_date, finish_date, status, created_by, created_at, updated_by, updated_at, deleted
+        RETURNING id, repair_no, asset_id, fault_desc, repair_desc, repair_user_id, repair_dept_id, repair_file_url, repair_type, vendor, cost::float8 AS cost, apply_date, repair_date, finish_date, status, created_by, created_at, updated_by, updated_at, deleted
         "#,
         prefix
     );
@@ -981,7 +982,7 @@ pub struct AssetScrapInput {
     pub asset_id: i64,
     pub reason: String,
     pub scrap_date: String,
-    pub status: Option<i8>,
+    pub status: Option<i16>,
     #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub handle_user: Option<i64>,
 }
@@ -992,7 +993,7 @@ pub struct AssetScrapUpdateInput {
     pub asset_id: i64,
     pub reason: String,
     pub scrap_date: String,
-    pub status: Option<i8>,
+    pub status: Option<i16>,
     #[serde(default, deserialize_with = "database::models::opt_i64_from_string")]
     pub handle_user: Option<i64>,
 }
@@ -1009,7 +1010,7 @@ pub struct AssetScrapView {
     pub asset_name: String,
     pub reason: String,
     pub scrap_date: chrono::DateTime<chrono::Utc>,
-    pub status: i8,
+    pub status: i16,
     #[serde(serialize_with = "database::models::opt_i64_to_string")]
     pub approve_by: Option<i64>,
     pub approve_time: Option<chrono::DateTime<chrono::Utc>>,
@@ -1181,7 +1182,7 @@ pub struct AssetPurchaseInput {
     #[serde(deserialize_with = "database::models::i64_from_string")]
     pub dept_id: i64,
     pub reason: String,
-    pub status: Option<i8>,
+    pub status: Option<i16>,
     pub supplier: Option<String>,
     pub purchase_date: Option<String>,
     pub arrive_date: Option<String>,
@@ -1202,7 +1203,7 @@ pub struct AssetPurchaseUpdateInput {
     #[serde(deserialize_with = "database::models::i64_from_string")]
     pub dept_id: i64,
     pub reason: String,
-    pub status: Option<i8>,
+    pub status: Option<i16>,
     pub supplier: Option<String>,
     pub purchase_date: Option<String>,
     pub arrive_date: Option<String>,
@@ -1233,7 +1234,7 @@ pub struct AssetPurchaseView {
     /// 申请部门名称（LEFT JOIN public.sys_department）
     pub dept_name: String,
     pub reason: String,
-    pub status: i8,
+    pub status: i16,
     pub supplier: Option<String>,
     pub purchase_date: Option<chrono::DateTime<chrono::Utc>>,
     pub arrive_date: Option<chrono::DateTime<chrono::Utc>>,
@@ -1301,8 +1302,8 @@ pub async fn insert_purchase(input: AssetPurchaseInput) -> Result<AssetPurchase,
     let sql = format!(
         r#"
         INSERT INTO {}asset_purchase (id, purchase_no, asset_name, category_id, model, manufacturer, quantity, unit_price, total_price, apply_user, dept_id, reason, status, supplier, purchase_date, arrive_date, created_by, created_at, updated_by, updated_at, deleted)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::timestamptz, $16::timestamptz, $17, NOW(), $17, NOW(), 0)
-        RETURNING id, purchase_no, asset_name, category_id, model, manufacturer, quantity, unit_price, total_price, apply_user, dept_id, reason, status, supplier, purchase_date, arrive_date, created_by, created_at, updated_by, updated_at, deleted
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9::numeric, $10, $11, $12, $13, $14, $15::timestamptz, $16::timestamptz, $17, NOW(), $17, NOW(), 0)
+        RETURNING id, purchase_no, asset_name, category_id, model, manufacturer, quantity, unit_price::float8 AS unit_price, total_price::float8 AS total_price, apply_user, dept_id, reason, status, supplier, purchase_date, arrive_date, created_by, created_at, updated_by, updated_at, deleted
         "#,
         prefix
     );
@@ -1352,13 +1353,13 @@ pub async fn update_purchase(
         r#"
         UPDATE {}asset_purchase SET
             asset_name = $2, category_id = $3, model = $4, manufacturer = $5,
-            quantity = $6, unit_price = $7, total_price = $8,
+            quantity = $6, unit_price = $7::numeric, total_price = $8::numeric,
             apply_user = $9, dept_id = $10, reason = $11, status = $12,
             supplier = $13, purchase_date = $14::timestamptz,
             arrive_date = $15::timestamptz,
             updated_by = $16, updated_at = NOW()
         WHERE id = $1 AND deleted = 0
-        RETURNING id, purchase_no, asset_name, category_id, model, manufacturer, quantity, unit_price, total_price, apply_user, dept_id, reason, status, supplier, purchase_date, arrive_date, created_by, created_at, updated_by, updated_at, deleted
+        RETURNING id, purchase_no, asset_name, category_id, model, manufacturer, quantity, unit_price::float8 AS unit_price, total_price::float8 AS total_price, apply_user, dept_id, reason, status, supplier, purchase_date, arrive_date, created_by, created_at, updated_by, updated_at, deleted
         "#,
         prefix
     );
@@ -1616,5 +1617,32 @@ mod tests {
                 sql
             );
         }
+    }
+
+    /// 状态字段必须按 i16 反序列化（对应 PG SMALLINT）。
+    ///
+    /// sqlx 把 Rust `i8` 映射为 PG 的 `"char"`（`PgTypeInfo::CHAR`），
+    /// 绑定到 SMALLINT 列会报 `column "status" is of type smallint but expression is of type "char"`。
+    #[test]
+    fn status_inputs_deserialize_as_i16() {
+        let receive: AssetReceiveInput = serde_json::from_str(
+            r#"{"asset_id":1,"user_id":2,"department_id":3,"receive_date":"2026-12-16","reason":"test"}"#,
+        )
+        .expect("缺少 status 应可反序列化");
+        assert!(receive.status.is_none());
+
+        let receive_with_status: AssetReceiveInput = serde_json::from_str(
+            r#"{"asset_id":1,"user_id":2,"department_id":3,"receive_date":"2026-12-16","reason":"test","status":3}"#,
+        )
+        .expect("带 status 应可反序列化");
+        assert_eq!(receive_with_status.status, Some(3i16));
+
+        let repair: AssetRepairInput = serde_json::from_str(
+            r#"{"asset_id":1,"fault_desc":"f","apply_date":"2026-12-16","repair_type":1,"status":2,"cost":12.5}"#,
+        )
+        .expect("维修输入应可反序列化");
+        assert_eq!(repair.repair_type, Some(1i16));
+        assert_eq!(repair.status, Some(2i16));
+        assert_eq!(repair.cost, Some(12.5));
     }
 }

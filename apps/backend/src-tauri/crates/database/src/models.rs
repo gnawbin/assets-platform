@@ -608,7 +608,7 @@ pub struct AssetReceive {
     pub department_id: i64, // 领用部门
     pub receive_date: DateTime<Utc>, // 领用日期
     pub reason: String,     // 领用原因
-    pub status: i8,         // 状态：0=待审批 1=已同意 2=已驳回 3=已领用 4=已归还
+    pub status: i16,        // 状态：0=待审批 1=已同意 2=已驳回 3=已领用 4=已归还
     #[serde(serialize_with = "opt_i64_to_string")]
     pub approve_by: Option<i64>, // 审批人
     pub approve_time: Option<DateTime<Utc>>,
@@ -635,7 +635,7 @@ pub struct AssetReturn {
     #[serde(serialize_with = "i64_to_string")]
     pub user_id: i64, // 归还人
     pub return_date: DateTime<Utc>, // 归还日期
-    pub asset_status: i8,           // 归还时资产状态：0=正常 1=损坏 2=故障
+    pub asset_status: i16,          // 归还时资产状态：0=正常 1=损坏 2=故障
     pub remark: Option<String>,     // 归还备注
     #[serde(serialize_with = "i64_to_string")]
     pub confirm_by: i64, // 确认人
@@ -667,7 +667,7 @@ pub struct AssetTransfer {
     pub in_user_id: i64, // 调入人
     pub transfer_date: DateTime<Utc>,
     pub reason: String, // 调拨原因
-    pub status: i8,     // 0=待审批 1=已调拨 2=已驳回
+    pub status: i16,    // 0=待审批 1=已调拨 2=已驳回
     #[serde(serialize_with = "opt_i64_to_string")]
     pub approve_by: Option<i64>,
     pub approve_time: Option<DateTime<Utc>>,
@@ -695,13 +695,13 @@ pub struct AssetRepair {
     #[serde(serialize_with = "opt_i64_to_string")]
     pub repair_dept_id: Option<i64>, // 维修部门ID
     pub repair_file_url: Option<String>, // 维修相关附件URL，记录维修过程中产生的相关文件，如维修报告、照片等
-    pub repair_type: i8,                 // 0=送修 1=上门 2=远程
+    pub repair_type: i16,                // 0=送修 1=上门 2=远程
     pub vendor: Option<String>,          // 维修商
     pub cost: Option<f64>,               // 维修费用
     pub apply_date: DateTime<Utc>,       // 申请日期
     pub repair_date: Option<DateTime<Utc>>, // 维修日期
     pub finish_date: Option<DateTime<Utc>>, // 完成日期
-    pub status: i8,                      // 0=待维修 1=维修中 2=已完成 3=无法维修
+    pub status: i16,                     // 0=待维修 1=维修中 2=已完成 3=无法维修
     #[serde(serialize_with = "opt_i64_to_string")]
     pub created_by: Option<i64>,
     pub created_at: Option<DateTime<Utc>>,
@@ -749,7 +749,7 @@ pub struct AssetScrap {
     pub asset_id: i64,
     pub reason: String, // 报废原因
     pub scrap_date: DateTime<Utc>,
-    pub status: i8, // 0=待审批 1=已批准 2=已驳回 3=已报废
+    pub status: i16, // 0=待审批 1=已批准 2=已驳回 3=已报废
     #[serde(serialize_with = "opt_i64_to_string")]
     pub approve_by: Option<i64>,
     pub approve_time: Option<DateTime<Utc>>,
@@ -783,7 +783,7 @@ pub struct AssetPurchase {
     #[serde(serialize_with = "i64_to_string")]
     pub dept_id: i64, // 申请部门
     pub reason: String,           // 采购原因
-    pub status: i8,               // 0=待审批 1=采购中 2=已完成 3=已驳回
+    pub status: i16,              // 0=待审批 1=采购中 2=已完成 3=已驳回
     pub supplier: Option<String>, // 供应商
     pub purchase_date: Option<DateTime<Utc>>, //购买时间
     pub arrive_date: Option<DateTime<Utc>>, //预计到货时间
