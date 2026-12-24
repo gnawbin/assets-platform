@@ -30,7 +30,10 @@ dashmap.workspace = true
 # 流式事件消费（LLMRouter::chat_stream 返回 ChatStream）
 futures.workspace = true
 jsonwebtoken.workspace = true
-parser.workspace = true
+# 音视频解析（ffmpeg 抽帧 / 元数据）在本 crate 一次性打开 media 特性，api 与 tauri 层共享；
+# 语音转写（SenseVoice）需把 features 改为 ["media", "asr"]——它会在构建期从 GitHub Releases
+# 拉 sherpa-onnx 预编译库，网络受限时构建会卡住，因此默认不打开（见 docs/知识库模块/音视频解析（Rust进程内）实现方案.md）
+parser = {workspace = true, features = ["media"]}
 # 运维采集（Docker / Swarm / K8s 只读连接器）；feature 在这里一次打开，api 与 tauri 层共用
 ops = {workspace = true, features = ["docker", "k8s"]}
 # 容器终端（exec）独立 crate：Docker + K8s backend，绝不复用只读采集链路

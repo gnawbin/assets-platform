@@ -14,7 +14,8 @@
 //! | Office docx/xlsx | ✅ 段落 + 表格 `" \| "` 拼接、`【工作表: x】` 分组 |
 //! | Office doc/xls | ✅ 尽力解析（历史 Python 实现直接失败） |
 //! | txt/md/csv/json/log | ✅ 原样读取（非 UTF-8 走 lossy 转码） |
-//! | image / audio / video | ⏳ 未实现，当前返回明确错误 |
+//! | audio / video | ✅ `feature = "media"`：ffmpeg 抽帧 + 元数据；`feature = "asr"`：SenseVoice 离线转写（模型不入包）。画面帧 OCR 待 Phase 2 |
+//! | image | ⏳ 未实现，当前返回明确错误 |
 
 mod ocr;
 mod office;
@@ -24,10 +25,31 @@ mod plaintext;
 pub mod text;
 pub mod types;
 
+/// 音视频解析的纯逻辑（抽帧时间轴 / ASR 分窗 / 文本拼装）：默认特性下也编入并单测
+pub mod media_plan;
+
+#[cfg(feature = "media")]
+mod asr;
+#[cfg(feature = "media")]
+mod audio;
+#[cfg(feature = "media")]
+mod media;
+#[cfg(feature = "media")]
+mod video;
+
 use std::path::{Path, PathBuf};
 
 pub use options::ParseOptions;
 pub use types::ParseResult;
+
+/// 音频扩展名（与 [`SUPPORTED_FORMATS`] 的 `audio` 段一致）
+pub const AUDIO_EXTS: &[&str] = &["mp3", "wav", "ogg", "flac", "m4a", "aac"];
+/// 视频扩展名（与 [`SUPPORTED_FORMATS`] 的 `video` 段一致）
+pub const VIDEO_EXTS: &[&str] = &["mp4", "avi", "mov", "mkv", "wmv", "flv"];
+/// 音视频扩展名全集（`feature = "media"` 时走进程内解析）
+pub const MEDIA_EXTS: &[&str] = &[
+    "mp3", "wav", "ogg", "flac", "m4a", "aac", "mp4", "avi", "mov", "mkv", "wmv", "flv",
+];
 
 /// 支持的文件格式 → 文件类型映射
 ///
@@ -42,11 +64,11 @@ pub const SUPPORTED_FORMATS: &[(&str, &[&str])] = &[
         "image",
         &["jpg", "jpeg", "png", "gif", "bmp", "webp", "tiff"],
     ),
-    ("audio", &["mp3", "wav", "ogg", "flac", "m4a", "aac"]),
-    ("video", &["mp4", "avi", "mov", "mkv", "wmv", "flv"]),
+    ("audio", AUDIO_EXTS),
+    ("video", VIDEO_EXTS),
 ];
 
-/// 已实现的扩展名（服务层据此判断能否本地解析，未实现时给出明确错误）
+/// 已实现的扩展名（不含需要 `feature = "media"` 才生效的音视频，见 [`is_locally_supported_ext`]）
 pub const LOCAL_SUPPORTED_EXTS: &[&str] = &[
     "pdf", "doc", "docx", "xls", "xlsx", "txt", "md", "csv", "json", "log",
 ];
@@ -65,17 +87,20 @@ pub fn is_supported_ext(ext: &str) -> bool {
     detect_file_type(ext).is_some()
 }
 
-/// 是否已实现该扩展名的解析
+/// 是否已实现该扩展名的解析（音视频需要 `feature = "media"`，见 [`MEDIA_EXTS`]）
 pub fn is_locally_supported_ext(ext: &str) -> bool {
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
-    LOCAL_SUPPORTED_EXTS.contains(&ext.as_str())
+    if LOCAL_SUPPORTED_EXTS.contains(&ext.as_str()) {
+        return true;
+    }
+    cfg!(feature = "media") && MEDIA_EXTS.contains(&ext.as_str())
 }
 
 /// 解析本地文件 → 纯文本 + 图片路径
 ///
-/// 内部用 `tokio::task::spawn_blocking` 包住同步解析，避免 PDF / Office 的 CPU
-/// 密集解析阻塞异步运行时（设计文档 §4.3）。`options` 语义与历史 Python `/parse`
-/// 接口的 `options` 字段一致（形状冻结，便于前端与队列任务透传）。
+/// 内部用 `tokio::task::spawn_blocking` 包住同步解析，避免 PDF / Office / 音视频的
+/// CPU 与外部进程调用阻塞异步运行时（设计文档 §4.3）。`options` 语义与历史
+/// Python `/parse` 接口的 `options` 字段一致（形状冻结，便于前端与队列任务透传）。
 pub async fn parse_file(
     path: impl AsRef<Path>,
     options: ParseOptions,
@@ -98,6 +123,10 @@ pub fn parse_file_blocking(path: &Path, options: &ParseOptions) -> Result<ParseR
         Some("pdf") => pdf::parse(path, options),
         Some("document") => office::parse(path, options),
         Some("text") => plaintext::parse(path, options),
+        #[cfg(feature = "media")]
+        Some("audio") => audio::parse(path, options),
+        #[cfg(feature = "media")]
+        Some("video") => video::parse(path, options),
         Some(file_type) => Err(format!(
             "暂不支持 .{}（{}）解析，请上传 PDF / Word / Excel 或文本文件",
             ext, file_type
@@ -142,7 +171,28 @@ mod tests {
         assert!(is_locally_supported_ext("txt"));
         assert!(is_locally_supported_ext("MD"));
         assert!(!is_locally_supported_ext("png"));
-        assert!(!is_locally_supported_ext("mp4"));
+        // 音视频只有编入 media 特性才算「可本地解析」
+        assert_eq!(
+            is_locally_supported_ext("mp4"),
+            cfg!(feature = "media"),
+            "❌ 音视频可解析性与 media 特性不一致"
+        );
+        assert_eq!(is_locally_supported_ext("MP3"), cfg!(feature = "media"));
+    }
+
+    #[test]
+    fn test_media_exts_match_format_table() {
+        let mut expected: Vec<&str> = AUDIO_EXTS.to_vec();
+        expected.extend_from_slice(VIDEO_EXTS);
+        assert_eq!(
+            MEDIA_EXTS, expected,
+            "❌ MEDIA_EXTS 必须与 audio + video 两段扩展名一致"
+        );
+        assert_eq!(
+            detect_file_type("mp3"),
+            Some("audio"),
+            "❌ 扩展名应落到 audio 段"
+        );
     }
 
     #[test]
@@ -168,17 +218,49 @@ mod tests {
 
     #[test]
     fn test_known_but_unimplemented_ext_reports_clear_error() {
-        // 图片 / 音频 / 视频虽在 SUPPORTED_FORMATS 里，但尚未实现，错误信息必须点明类型
+        // 图片仍在 SUPPORTED_FORMATS 里但尚未实现，错误信息必须点明类型
         let dir = std::env::temp_dir();
-        let path = dir.join("parser_unimplemented_fixture.mp4");
+        let path = dir.join("parser_unimplemented_fixture.png");
         std::fs::write(&path, b"x").expect("❌ 写入临时文件失败");
         let err = parse_file_blocking(&path, &ParseOptions::default())
             .expect_err("❌ 未实现的类型应报错");
         let _ = std::fs::remove_file(&path);
         assert!(
-            err.starts_with("暂不支持 .mp4（video）解析"),
+            err.starts_with("暂不支持 .png（image）解析"),
             "实际错误：{}",
             err
         );
+    }
+
+    #[test]
+    fn test_audio_video_dispatch_matches_feature() {
+        // 1 字节的假 mp4：
+        // - 未编入 media → 沿用旧文案「暂不支持 .mp4（video）解析」
+        // - 编入 media → 走真实链路，要么缺 ffprobe（解析环境不可用），要么 ffprobe 判为损坏（暂不支持该媒体文件）
+        let dir = std::env::temp_dir();
+        let path = dir.join("parser_media_fixture.mp4");
+        std::fs::write(&path, b"x").expect("❌ 写入临时文件失败");
+        let result = parse_file_blocking(&path, &ParseOptions::default());
+        let _ = std::fs::remove_file(&path);
+
+        let err = match result {
+            Ok(value) => panic!("❌ 1 字节的假 mp4 不应解析成功：{:?}", value),
+            Err(err) => err,
+        };
+        if cfg!(feature = "media") {
+            assert!(
+                err.starts_with("解析环境不可用")
+                    || err.starts_with("暂不支持该媒体文件")
+                    || err.starts_with("媒体解析失败"),
+                "实际错误：{}",
+                err
+            );
+        } else {
+            assert!(
+                err.starts_with("暂不支持 .mp4（video）解析"),
+                "实际错误：{}",
+                err
+            );
+        }
     }
 }

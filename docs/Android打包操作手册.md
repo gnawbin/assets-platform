@@ -231,7 +231,7 @@ adb logcat | grep -iE "tauri|rust|assets"
 
 2. **数据库必须移动端可达**：`apps/backend/.env.toml` 里 Postgres 地址若写 `localhost/127.0.0.1`，Android 上会连到手机自己。模拟器用 `10.0.2.2`（映射宿主机），真机用局域网 IP；并且要让服务端允许该来源连接。
 
-3. **解析能力已内置，不再依赖外部侧车**：文档解析（PDF / Word / Excel / 纯文本）是进程内纯 Rust 实现（`crates/parser`），移动端无需 Python；但**音视频解析（ASR / 抽帧）当前未实现**，前端会直接拦截音视频附件。若将来在移动端支持音视频，应在 `crates/parser` 内接本地模型（注意包体积与内存）。
+3. **解析能力已内置，不再依赖外部侧车**：文档解析（PDF / Word / Excel / 纯文本）是进程内纯 Rust 实现（`crates/parser`），移动端无需 Python。音视频解析同样在 `crates/parser`（`feature = "media"` 抽帧 / `"asr"` SenseVoice 转写），但**需要 ffmpeg 与 SenseVoice 模型**（模型 ~230MB，由 `PARSER_ASR_MODEL_DIR` 指定），移动端默认不编入；若要在移动端启用，需自带 ffmpeg 与模型并注意包体积与内存。
 
 4. **内置 HTTP API 无碍但留意明文流量**：`api` 绑 `0.0.0.0`，与 App 同进程，WebView 走 `127.0.0.1` 可访问。若前端在移动端用 `fetch("http://127.0.0.1:...")` 直连 HTTP API，需确认 AndroidManifest 允许 cleartext（Android 9+ 默认禁止明文 HTTP）；优先仍走 Tauri IPC（`@tauri-apps/api` 的 `invoke`，移动端同样支持）。
 

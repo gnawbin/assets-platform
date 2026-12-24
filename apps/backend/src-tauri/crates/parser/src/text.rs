@@ -61,6 +61,24 @@ pub fn elapsed_ms(start: Instant) -> u64 {
     start.elapsed().as_millis() as u64
 }
 
+/// 秒 → 时间轴文本：`mm:ss`，≥1 小时用 `hh:mm:ss`
+///
+/// 与历史音视频解析输出对齐（`[00:00-00:30 语音]`）：向下取整到秒，
+/// 负值 / NaN / 无穷按 `00:00` 处理，保证脏元数据不产生非法时间轴。
+pub fn fmt_timestamp(sec: f64) -> String {
+    let total = if sec.is_finite() && sec > 0.0 {
+        sec.floor() as u64
+    } else {
+        0
+    };
+    let (hours, minutes, seconds) = (total / 3600, (total % 3600) / 60, total % 60);
+    if hours > 0 {
+        format!("{:02}:{:02}:{:02}", hours, minutes, seconds)
+    } else {
+        format!("{:02}:{:02}", minutes, seconds)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,5 +117,28 @@ mod tests {
     fn test_bool_to_text_uses_python_spelling() {
         assert_eq!(bool_to_text(true), "True");
         assert_eq!(bool_to_text(false), "False");
+    }
+
+    #[test]
+    fn test_fmt_timestamp_formats_mm_ss() {
+        assert_eq!(fmt_timestamp(0.0), "00:00");
+        assert_eq!(fmt_timestamp(29.9), "00:29", "❌ 应向下取整到秒");
+        assert_eq!(fmt_timestamp(59.999), "00:59");
+        assert_eq!(fmt_timestamp(60.0), "01:00");
+        assert_eq!(fmt_timestamp(1799.0), "29:59");
+    }
+
+    #[test]
+    fn test_fmt_timestamp_switches_to_hours() {
+        assert_eq!(fmt_timestamp(3600.0), "01:00:00");
+        assert_eq!(fmt_timestamp(3661.0), "01:01:01");
+        assert_eq!(fmt_timestamp(360_000.0), "100:00:00");
+    }
+
+    #[test]
+    fn test_fmt_timestamp_tolerates_dirty_values() {
+        assert_eq!(fmt_timestamp(-5.0), "00:00");
+        assert_eq!(fmt_timestamp(f64::NAN), "00:00");
+        assert_eq!(fmt_timestamp(f64::INFINITY), "00:00");
     }
 }

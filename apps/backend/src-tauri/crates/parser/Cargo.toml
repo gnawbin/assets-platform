@@ -24,6 +24,11 @@ ffmpeg-sidecar.workspace = true
 # image 0.25，这里按需显式引入不增加下载量。
 image = {version = "0.25.10", optional = true, default-features = false, features = ["png"]}
 
+# 例外（同 image）：optional 依赖只能留在 crate 本地声明，[workspace.dependencies] 不允许 optional。
+# ASR：sherpa-onnx（SenseVoice，模型不入包，由 PARSER_ASR_MODEL_DIR 指定目录）。
+# download-binaries：构建期拉预编译 sherpa-onnx 库，免 cmake / LLVM；默认特性里的 tts 显式关掉。
+sherpa-rs = {version = "0.6.8", optional = true, default-features = false, features = ["download-binaries"]}
+
 [features]
 default = []
 # Phase 0 spike ②：PDF 页面 → 位图（tiny-skia + 系统字体，纯 Rust，无外部二进制）
@@ -31,6 +36,11 @@ render = ["pdf_oxide/rendering"]
 # Phase 0 spike ②：内置 PP-OCR（tract-onnx 纯 Rust 推理，免随包分发 onnxruntime.dll）
 # 对照方案是 pdf_oxide/ocr（ONNX Runtime，需 load-dynamic 指定 onnxruntime.dll）
 ocr = ["pdf_oxide/ocr-tract", "dep:image"]
+# 音视频：ffmpeg 探活 / probe / 转码 / 抽帧（ffmpeg-sidecar 已常驻依赖表，这里只控制代码是否编入；
+# 不编入时 .mp3/.mp4 仍走「暂不支持」文案，行为与历史一致）
+media = []
+# 音视频语音转写：sherpa-onnx（SenseVoice）；依赖 media（需要 ffmpeg 转码 + 抽帧）
+asr = ["media", "dep:sherpa-rs"]
 
 [dev-dependencies]
 # 仅在测试里内存构造最小 .docx 夹具，不参与生产构建

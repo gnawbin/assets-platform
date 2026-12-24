@@ -375,8 +375,11 @@ async fn run_parse(
     let local = localize(&task, work_dir.path()).await?;
 
     // 解析固定走进程内 Rust（crates/parser）
+    // work_dir 指向任务私有临时目录：音视频中间产物（帧 / 转码 wav）随 TempDir 一起清理
     progress.stage("parsing", 40).await;
-    let result = parser::parse_file(&local, parser::ParseOptions::from_json(&task.options))
+    let mut options = parser::ParseOptions::from_json(&task.options);
+    options.work_dir = Some(work_dir.path().to_path_buf());
+    let result = parser::parse_file(&local, options)
         .await
         .map_err(TaskError::from_parse_error)?;
 
