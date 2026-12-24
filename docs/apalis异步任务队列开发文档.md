@@ -661,6 +661,7 @@ tokio::spawn(async move {
 |---|---|---|
 | PDF / Office 解析 | 复用 `parser::parse_file`（内部已 `spawn_blocking`） | 不要在 async 上下文里直接做 CPU 密集解析 |
 | 音视频抽帧 / ASR / OCR | 已在 `crates/parser` 进程内实现（`feature = "media"` 抽帧 / `feature = "asr"` SenseVoice 转写），复用本队列的 `parse-video`；画面帧 OCR 仍待 Phase 2 | 模型 OOM 不应拖垮请求链路 |
+| 视频关键帧 VLM 描述 | worker 解析后调用 `service::frame_describer`（复用 `LLMRouter` 的 vision 模型），结果追加进 `raw_text` 再分块/回填；`TASK_QUEUE_VLM_DESCRIBE=0` 可关、`TASK_QUEUE_VLM_MAX_FRAMES` 控帧数（默认 8） | 画面语义入库；未配置 vision 模型时自动跳过不阻断任务 |
 | ffmpeg 子进程 | 进程级 `Semaphore`（默认 1）限制并发 | 防止 N 个实例把机器打满内存 |
 | 大文件 | 只下载到任务私有临时目录（RAII 清理），完成后立即删除 | 磁盘水位可控 |
 

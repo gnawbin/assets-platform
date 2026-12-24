@@ -33,6 +33,13 @@ const VECTORIZE_CONCURRENCY: usize = 2;
 /// 重任务（音视频）进程级并发上限：ffmpeg + 模型推理的内存峰值压制
 const HEAVY_TASK_PERMITS: usize = 1;
 
+/// 视频关键帧 VLM 描述开关（`TASK_QUEUE_VLM_DESCRIBE=0` 可关闭）
+const ENV_VLM_DESCRIBE: &str = "TASK_QUEUE_VLM_DESCRIBE";
+/// 单任务最多描述的帧数环境变量（默认 [`DEFAULT_VLM_MAX_FRAMES`]）
+const ENV_VLM_MAX_FRAMES: &str = "TASK_QUEUE_VLM_MAX_FRAMES";
+/// 单任务默认最多描述的帧数（防 token / 费用爆炸）
+const DEFAULT_VLM_MAX_FRAMES: usize = 8;
+
 /// worker 依赖（由调用方注入，避免本 crate 反向依赖 `api` / `gateway`）
 pub struct TaskDeps {
     /// 写连接池（`apalis` 与业务写都走它）
@@ -379,9 +386,37 @@ async fn run_parse(
     progress.stage("parsing", 40).await;
     let mut options = parser::ParseOptions::from_json(&task.options);
     options.work_dir = Some(work_dir.path().to_path_buf());
-    let result = parser::parse_file(&local, options)
+    let mut result = parser::parse_file(&local, options)
         .await
         .map_err(TaskError::from_parse_error)?;
+
+    // 视频关键帧 → VLM 语义描述（尽力而为：未配置视觉模型 / 调用失败都不阻断任务）
+    // 描述追加进 raw_text 后，会随「分块向量化」与「空正文回填（ParseResultSink）」一起入库
+    if !result.images.is_empty() && vlm_describe_enabled() {
+        let frames = frame_entries(&result);
+        if !frames.is_empty() {
+            progress.stage("describing", 60).await;
+            match service::frame_describer::describe_frames(&frames, vlm_max_frames()).await {
+                Ok(descriptions) if !descriptions.is_empty() => {
+                    tracing::info!(
+                        asset_id = task.asset_id,
+                        frames = descriptions.len() as u64,
+                        "关键帧描述完成，追加到解析文本"
+                    );
+                    service::frame_describer::append_descriptions(
+                        &mut result.raw_text,
+                        &descriptions,
+                    );
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(
+                    asset_id = task.asset_id,
+                    error = %e,
+                    "关键帧描述跳过（未配置视觉模型或调用失败）"
+                ),
+            }
+        }
+    }
 
     let chunks = if task.skip_index() || result.raw_text.trim().is_empty() {
         0
@@ -406,6 +441,64 @@ async fn run_parse(
         text_len: result.raw_text.chars().count(),
         chunks,
     })
+}
+
+/// 是否启用视频关键帧 VLM 描述（`TASK_QUEUE_VLM_DESCRIBE=0/false/off/no` 关闭，缺省开启）
+fn vlm_describe_enabled() -> bool {
+    match std::env::var(ENV_VLM_DESCRIBE) {
+        Ok(value) => !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        ),
+        Err(_) => true,
+    }
+}
+
+/// 单任务最多描述的帧数（`TASK_QUEUE_VLM_MAX_FRAMES`，非法/缺失回落默认 8）
+fn vlm_max_frames() -> usize {
+    std::env::var(ENV_VLM_MAX_FRAMES)
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(DEFAULT_VLM_MAX_FRAMES)
+}
+
+/// 从解析结果取「时间轴标签 + 帧路径」
+///
+/// 视频解析会写 `metadata.frames = [{time_sec, path}]`（时间轴用 `mm:ss`）；
+/// 缺元数据时回落到 `images`，标签统一用「画面」。
+fn frame_entries(result: &parser::ParseResult) -> Vec<(String, String)> {
+    let mut entries: Vec<(String, String)> = Vec::new();
+    if let Some(frames) = result
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get("frames"))
+        .and_then(|v| v.as_array())
+    {
+        for frame in frames {
+            let path = frame
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            if path.is_empty() {
+                continue;
+            }
+            let label = frame
+                .get("time_sec")
+                .and_then(|v| v.as_f64())
+                .map(parser::text::fmt_timestamp)
+                .unwrap_or_else(|| "画面".to_string());
+            entries.push((label, path.to_string()));
+        }
+    }
+    if entries.is_empty() {
+        entries = result
+            .images
+            .iter()
+            .map(|path| ("画面".to_string(), path.clone()))
+            .collect();
+    }
+    entries
 }
 
 /// 向量化任务执行体（**必须在 `with_schema` 内调用**）
@@ -744,5 +837,50 @@ mod tests {
             path
         };
         assert!(!path.exists(), "❌ 任务临时目录必须在 Drop 时删除");
+    }
+
+    #[test]
+    fn frame_entries_reads_metadata_timeline_first() {
+        let result = parser::ParseResult::new("a.mp4", "video", "文本")
+            .with_images(vec!["C:/tmp/frame_0.jpg".to_string()])
+            .with_metadata(serde_json::json!({
+                "frames": [
+                    { "time_sec": 0.0, "path": "C:/tmp/frame_00000000.jpg" },
+                    { "time_sec": 65.5, "path": "C:/tmp/frame_00065500.jpg" }
+                ]
+            }));
+        let entries = frame_entries(&result);
+        assert_eq!(
+            entries,
+            vec![
+                ("00:00".to_string(), "C:/tmp/frame_00000000.jpg".to_string()),
+                ("01:05".to_string(), "C:/tmp/frame_00065500.jpg".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn frame_entries_falls_back_to_images_without_metadata() {
+        let result = parser::ParseResult::new("a.mp4", "video", "文本")
+            .with_images(vec!["C:/tmp/f1.jpg".to_string(), "C:/tmp/f2.jpg".to_string()]);
+        let entries = frame_entries(&result);
+        assert_eq!(
+            entries,
+            vec![
+                ("画面".to_string(), "C:/tmp/f1.jpg".to_string()),
+                ("画面".to_string(), "C:/tmp/f2.jpg".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn frame_entries_ignores_empty_paths_and_returns_empty_for_no_images() {
+        let result = parser::ParseResult::new("a.mp4", "video", "文本").with_metadata(
+            serde_json::json!({ "frames": [{ "time_sec": 1.0, "path": "" }] }),
+        );
+        assert!(frame_entries(&result).is_empty());
+
+        let no_media = parser::ParseResult::new("a.pdf", "pdf", "文本");
+        assert!(frame_entries(&no_media).is_empty());
     }
 }

@@ -5,6 +5,8 @@ pub mod container_exec_service;
 pub mod container_probe_service;
 pub mod conversation_service;
 pub mod department_service;
+// 视频关键帧 → VLM 语义描述（task-queue worker 消费 ParseResult.images 时调用）
+pub mod frame_describer;
 pub mod knowledge_asset_service;
 pub mod knowledge_service;
 pub mod llm_factory;

@@ -26,7 +26,9 @@ image = {version = "0.25.10", optional = true, default-features = false, feature
 
 # 例外（同 image）：optional 依赖只能留在 crate 本地声明，[workspace.dependencies] 不允许 optional。
 # ASR：sherpa-onnx（SenseVoice，模型不入包，由 PARSER_ASR_MODEL_DIR 指定目录）。
-# download-binaries：构建期拉预编译 sherpa-onnx 库，免 cmake / LLVM；默认特性里的 tts 显式关掉。
+# download-binaries：构建期拉预编译 sherpa-onnx 库（win-x64-shared 包，含 DLL），免 cmake / LLVM；
+# 默认特性里的 tts 显式关掉。共享库 DLL 由构建脚本复制到 target/<profile>/{,deps/,examples/}，
+# 发布打包时需随包携带（见 docs/知识库模块/音视频解析（Rust进程内）实现方案.md §3）。
 sherpa-rs = {version = "0.6.8", optional = true, default-features = false, features = ["download-binaries"]}
 
 [features]

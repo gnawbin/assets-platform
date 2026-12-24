@@ -45,15 +45,26 @@ asr   = ["media", "dep:sherpa-rs"]       # SenseVoice 离线转写（模型不�
 - `ffmpeg-sidecar 2.7.0` 保持常驻依赖（纯 Rust、已在 lock），`media` 只控制 `media.rs / audio.rs / video.rs` 是否编入；
   未编入时 `.mp3 / .mp4` 仍返回旧文案「暂不支持 .mp4（video）解析…」，行为与历史一致。
 - 启用点：`crates/service`、`crates/task-queue` 声明
-  `parser = { workspace = true, features = ["media"] }`（Cargo 特性在 workspace 内统一生效）。
-- **关于 `asr` 特性**：`sherpa-rs-sys` 的 `download-binaries` 会在**构建期**从 GitHub Releases 拉
-  预编译库（`sherpa-onnx-v1.12.9-win-x64-static.tar.bz2`）。受限网络下这一步会卡住/失败（实测 crates 可达、
-  Release 资源连接被重置 curl exit 56），因此 `service` / `task-queue` **默认只开 `media`**：
-  视频仍能抽帧 + 返回元数据（文本降级并标注 `asr_skipped`），音频返回
-  `解析环境不可用：ASR 未启用（编译特性 asr 未开启）`。
-  网络可用后把两处 `features = ["media"]` 改成 `["media", "asr"]` 即可启用语音转写；
-  若需离线构建，可预先准备 `%LOCALAPPDATA%\sherpa-rs\x86_64-pc-windows-msvc\<checksum>\` 缓存目录
-  （`<checksum>` 取 sherpa-rs-sys 的 `checksum.txt`）。
+  `parser = { workspace = true, features = ["media", "asr"] }`（Cargo 特性在 workspace 内统一生效）。
+- **关于 `asr` 特性（构建期下载）**：`sherpa-rs-sys` 的 `download-binaries` 会在**构建期**从 GitHub Releases 拉
+  预编译库。默认（未开 `static`）走 **shared** 包：`sherpa-onnx-v1.12.9-win-x64-shared.tar.bz2`（24 MB，
+  sha256 `57a0dff63c468ed067c6ffd1a9c9b6f66f4cf73304d44b5f17518010ce2e0977`），内含
+  `libsherpa-onnx-c-api.dll` / `onnxruntime.dll` 与导入库 `.lib`（`win-x64-static` 包 172 MB，除非要做免 DLL 分发不建议）。
+  共享库模式下构建脚本会把 DLL 复制到 `target/<profile>/`、`deps/`、`examples/`，**发布打包（Tauri）需随包携带这两个 DLL**。
+  受限网络（直连 `release-assets.githubusercontent.com` 被重置）下的做法：
+  1. 通过可用镜像下载同一归档并**校验 sha256**（官方 `checksum.txt` 里同名条目）；
+  2. 解压到 `%LOCALAPPDATA%\sherpa-rs\x86_64-pc-windows-msvc\57a0dff63c468ed067c6ffd1a9c9b6f66f4cf73304d44b5f17518010ce2e0977\`
+     （即 `<cache>\<target>\<checksum>\`，目录内为 `sherpa-onnx-v1.12.9-win-x64-shared\lib\*.lib`）；
+  3. 构建脚本检测到同名目录存在即跳过下载（`build.rs` 的 `Skip fetch file. Using cache` 分支）。
+  未准备缓存且网络不通时，`cargo build` 会卡在 `Compiling sherpa-rs-sys`；此时可临时把两处 features 退回
+  `["media"]`（音频会返回 `解析环境不可用：ASR 未启用（编译特性 asr 未开启）`，视频仍可抽帧）。
+  构建排错提示：
+  - 本仓库工具链（Cargo 1.100）把产物放在 `target/<profile>/build/<pkg>-<hash>/out`，而 `sherpa-rs-sys`
+    构建脚本会往 `target/<profile>/deps` 复制 DLL；该目录不存在时报 `Failed to copy … cargs.dll`，
+    先 `New-Item -ItemType Directory target/debug/deps` 再构建；
+  - 若曾用 `DOCS_RS=1` 做过类型检查，构建脚本输出会被缓存（其 `rerun-if-env-changed` 不含 `DOCS_RS`，
+    缓存里没有 `cargo:rustc-link-lib`，正式构建会报一堆 `LNK2019 SherpaOnnx*`），先
+    `cargo clean -p sherpa-rs-sys` 再正式构建。
 - 许可证：`sherpa-rs`（MIT）、`sherpa-onnx`（Apache-2.0）；SenseVoice 模型许可以下载源为准，随部署文档说明。
 
 ## 4. 模块结构
@@ -101,7 +112,9 @@ examples/spike_media.rs # 环境自检 + 真实样本走查
 ```
 
 - 纯静音 / 无音轨：`raw_text` 仅首行信息（音频为空 + 说明行），`metadata.asr_empty / asr_skipped` 标明原因；
-- 时间戳统一由 `text::fmt_timestamp` 产出（`mm:ss`，≥1h 用 `hh:mm:ss`）。
+- 时间戳统一由 `text::fmt_timestamp` 产出（`mm:ss`，≥1h 用 `hh:mm:ss`）；
+- 知识库队列链路里，worker 会在 `raw_text` 末尾追加 `【画面描述】` 段（见 §9.1），
+  聊天链路不追加（帧直接以 data URL 交给视觉模型）。
 
 ### 5.2 `metadata`
 
@@ -199,12 +212,32 @@ examples/spike_media.rs # 环境自检 + 真实样本走查
 |---|---|
 | `parser/src/{lib,options,text}.rs`、`parser/src/{media_plan,media,audio,video}.rs`、`parser/src/asr/{mod,sensevoice}.rs`、`parser/Cargo.toml`、`examples/spike_media.rs` | 本体实现与单测 |
 | `service/src/conversation_service.rs` | 去掉 `video/audio` 硬拒绝，与 `document` 合并走 `parse_uploaded_file`；`options.work_dir = Some(job_dir.path())` |
-| `service/Cargo.toml`、`task-queue/Cargo.toml` | `parser = { workspace = true, features = ["media"] }`（`asr` 按需追加，见 §3 说明） |
-| `task-queue/src/worker.rs` | `options.work_dir = Some(work_dir.path())`（帧随任务 `TempDir` 清理） |
+| `service/src/frame_describer.rs` | **视频关键帧 → VLM 语义描述**：复用 `LLMRouter` 的 vision 模型，`describe_frames()` + `append_descriptions()`（`【画面描述】` + `[mm:ss] …`） |
+| `service/Cargo.toml`、`task-queue/Cargo.toml` | `parser = { workspace = true, features = ["media", "asr"] }` |
+| `task-queue/src/worker.rs` | `options.work_dir = Some(work_dir.path())`（帧随 `TempDir` 清理）；解析后对关键帧调用 `service::frame_describer`，把画面描述追加进 `raw_text` 再分块/回填；`TASK_QUEUE_VLM_DESCRIBE` / `TASK_QUEUE_VLM_MAX_FRAMES` 控制 |
 | `task-queue/src/error.rs` | `PERMANENT` 增加 `"解析环境不可用"` + 单测 |
 | `apps/web/src/components/Chat/ChatAttachmentInput.tsx` | 放开音视频选择（`ACCEPT` 追加，按 MIME + 扩展名归类），移除前端拦截 |
-| `apps/backend/.env.example.toml` | 新增 `[parser]` 配置说明块 |
+| `apps/backend/.env.example.toml` | 新增 `[parser]` 与 `[task_queue]` 配置说明块（含 VLM 帧描述开关） |
 | `docs/apalis异步任务队列开发文档.md` 等 | 更新「音视频未实现」表述 |
+
+### 9.1 视频关键帧 VLM 描述链路（知识库入库）
+
+```
+worker run_parse（database::with_schema 内）
+  parser::parse_file → ParseResult{ raw_text, images: [frame_*.jpg], metadata.frames:[{time_sec,path}] }
+       │ images 非空 && TASK_QUEUE_VLM_DESCRIBE != 0
+       ▼
+  service::frame_describer::describe_frames((label, path)[..≤N])
+       │ LLMRouter::new + refresh_providers → chat_with_vision（image_url=data:image/jpeg;base64,…）
+       ▼
+  append_descriptions(raw_text)  → raw_text += "\n\n【画面描述】\n[00:00] ……\n[00:30] ……"
+       ▼
+  chunk_and_vectorize(raw_text)   →  向量库（画面语义可被检索）
+  ParseResultSink.on_parsed       →  knowledge_asset.content（仅空正文时回填）
+```
+
+约束：未配置 vision 模型 / 熔断 / 单帧超时都**不阻断任务**（warn 跳过）；单帧原始字节 > 4 MiB 跳过；
+单任务默认最多 8 帧（`TASK_QUEUE_VLM_MAX_FRAMES`），输出 `max_tokens=512`。
 
 ## 10. 测试
 
@@ -214,11 +247,19 @@ examples/spike_media.rs # 环境自检 + 真实样本走查
   等代码做类型检查（受限网络下的验证手段）；真实链接需下载预编译库。
 - `cargo test -p parser --features asr`（网络可用时）：跑通含 `asr` 的完整构建；模型相关校验以 `examples/spike_media.rs` 走查。
 - 手工走查：`cargo run -p parser --features asr --example spike_media -- 样本.mp4 [work_dir]`。
+- `cargo test -p service --lib frame_describer::`：`append_descriptions()` 拼接、致命 vision 错误识别、无帧时不访问模型。
+- `cargo test -p task-queue --lib`：`frame_entries()`（metadata 时间轴优先 / 回退 images / 忽略空路径）、错误分类、契约测试。
 
 ## 11. 风险与后续
 
-1. **构建期外网（POC-4）**：`sherpa-rs-sys` 的 `download-binaries` 在构建时从 GitHub Releases 拉预编译库（实测可达但偏慢，需预热/缓存）；离线 CI 需 vendor。
+1. **构建期外网（POC-4）**：`sherpa-rs-sys` 的 `download-binaries` 在构建时从 GitHub Releases 拉预编译库
+   （`sherpa-onnx-v1.12.9-win-x64-static.tar.bz2`，sha256 `4f3ada02…afe58`）。本机直连 release-assets 被重置，
+   已改为「镜像下载 + 种子缓存」：把官方压缩包（校验 sha256 一致）解压到
+   `%LOCALAPPDATA%\sherpa-rs\x86_64-pc-windows-msvc\<checksum>\`，构建脚本检测到同名目录即跳过下载。
+   离线 CI 需同样预置缓存或 vendor。
 2. **模型分发**：230MB 模型不入仓不入包；当前为「显式配置 + 报错指引」，自动下载列为后续。
-3. **画面通道**：帧 OCR 依赖 `ocr.rs`（Phase 2）；当前帧只通过 `images` 交 VLM，「画面」文本段留空。
-4. **知识库链路**：`task-queue` 目前只消费 `raw_text`，帧文件随 `TempDir` 清理；「帧 → VLM 描述入向量库」在 `ParseResultSink` 侧后续接入。
-5. **内存**：SenseVoice 常驻约 0.5GB；聊天链路为同步解析，后续可考虑音视频附件也走队列或限制单消息音视频数量。
+3. **画面通道**：帧 OCR 依赖 `ocr.rs`（Phase 2）；当前画面语义由 VLM 描述补齐（见 §9.1），OCR 用于产出可检索的文字内容。
+4. **知识库链路**：worker 已消费 `ParseResult.images`（VLM 描述 → 追加 `raw_text` → 分块入库 / 空正文回填）；
+   原始帧文件仍随任务 `TempDir` 清理，不长期留存。
+5. **VLM 成本/时延**：单任务默认最多 8 帧、单帧 `max_tokens=512`；未配置 vision 模型 / 熔断时自动跳过（warn）。
+6. **内存**：SenseVoice 常驻约 0.5GB；聊天链路为同步解析，后续可考虑音视频附件也走队列或限制单消息音视频数量。
