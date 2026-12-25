@@ -390,7 +390,7 @@ pub async fn pump(
 
 | 项 | 规则 |
 |---|---|
-| 子协议 | VNC：客户端声明 `Sec-WebSocket-Protocol: binary`（noVNC 默认行为），服务端必须**原样回显**该子协议；RDP：按 `iron-remote-desktop-rdp` 的 Web 传输要求（§9.3 P0 定版） |
+| 子协议 | VNC：客户端声明 `Sec-WebSocket-Protocol: binary`（noVNC 默认行为），服务端必须**原样回显**该子协议；RDP：按 `iron-remote-desktop-rdp` 的 Web 传输要求（§9.3 P0 定版）。**实现口径（2026-12-25 起）**：`select_subprotocol()` 优先回显 `binary`，客户端没请求 `binary` 时回显它请求的**第一个**，客户端不请求则不下发（旧写法 `ws.protocols(["binary"])` 对不请求 binary 的客户端一个子协议都不回，见 §9.3.1 S2 注） |
 | 客户端 → 服务端 | `Binary` 帧 = RFB / RDP 原始字节，**原样** `write_all` 到 TCP；`Text` 帧 = 协议违规，立即关闭（code 4400） |
 | 服务端 → 客户端 | TCP 读到的字节**原样**包成 `Binary` 帧；不做合并、不做分包、不加帧头 |
 | 心跳 | 服务端每 30s 发一次 `Ping`；收到任意帧（含 `Pong`）刷新空闲计时 |
@@ -471,6 +471,18 @@ pub async fn pump(
 | 开关关闭 | 返回 503 | `远程桌面功能未启用（OPS_DESKTOP_ENABLED=false）` |
 | 目标不可达 | 返回 502 / 504 或 WS 关闭码 `4502` | `目标不可达：{host}:{port}`（附「先点『测试连通性』」引导） |
 | 前端加载失败 | wasm / 组件 import 失败 | `远程桌面组件加载失败，请刷新重试（RDP 需支持 WebAssembly 的浏览器）` |
+| RDP 握手失败 | `IronError.kind()`（0–6） | 见下方「IronError 翻译口径」 |
+
+**IronError 翻译口径**（`apps/web/src/components/Ops/ironError.ts`，原在 `RdpViewer.tsx` 内）
+
+- `IronError` 只有 `kind()` / `backtrace()` / `rdcleanpathDetails()`，**没有 `message`**（`@devolutions/iron-remote-desktop@0.12.1/index.d.ts:191-220`），所以**禁止**写 `err.message ?? String(err)`（会打出 `代理连接失败（[object Object]）`，2026-12-25 已修）。
+- 上屏形态：`<kind 中文>（<rdcleanpathDetails 四项>；<一句话根因>）。<可操作说明>`；根因取 `Error.message` → `backtrace()` 里最后一条 `Caused by:` / `Error:` 行（截断 200 字）→ `JSON.stringify` → `String()`，全部 `try/catch`（跨 WASM 边界可能抛）。
+- `kind=4 / 5` 必须附「平台中继是裸 TCP 字节桥，需 Devolutions Gateway（或改用 VNC 目标）」（§9.3.1 S1）；`rdcleanpathDetails.httpStatusCode` 按 §4.2 / §5.3 契约翻成 401「票据无效或已过期」/ 502「目标不可达」等。
+- `hint`（含 §9.3 S1 结论）与 `error` **同时可见**：`RdpViewer` 早先写成 `hint && !error`，把唯一可操作的提示在出错时藏掉了，已改。
+- 诊断信息只进 `console.warn`（`ironErrorSnapshot()`，`backtrace` 截 2000 字）；**中继地址展示前必须去掉 `?ticket=`**，票据与 RDP 密码不进界面 / 日志（§6.4 / §10.3）。
+- **脱敏是强制的（2026-12-25 补）**：`backtrace()` 里带着完整中继 URL（`…/ws?ticket=<uuid>`），直接上屏并 `console.warn` 等于把一次性票据打进界面与日志。`ironError.ts` 的 `redactSecrets()` 在**唯一读出点**（`readBacktrace` / `extractRawText`）统一把 `ticket|token|password|passwd|pwd|secret=`、`Bearer …`、JSON/`k: v` 形态的值换成 `***`，并固定「**先脱敏 → 再截断**」（先截断会留下半截可用的票据）；URL 路径保留（排查要看路由）。`describeIronError(err, { relayUrl })` 还会把详情里与抬头重复的中继地址折叠成「中继 WS」。
+- **服务端拒绝原因必须落日志（2026-12-25 补）**：浏览器 WebSocket API 拿不到握手状态码（只报「连接关闭」），所以 `desktop_routes::session_ws` 在三个拒绝点各写一条 `warn!`（票据无效/已过期/已消费 → 401、`attach_session` 失败 → 409/404、`open_stream` 失败 → 502）。**日志里不出现票据值**。
+
 ---
 
 ## 7. 菜单与权限种子（四处逐字对齐）
@@ -605,11 +617,38 @@ S6 结论：票据单次消费=是/否｜DELETE 到 WS 关闭=__ms
 结论日期：____  执行人：____
 ```
 
+#### 9.3.1 实机结论（2026-12-25，Linux 主机 + Xtigervnc `:1`，无桌面环境）
+
+自验目标 `vnc-self-97` = `192.168.0.97:5901`（Xtigervnc `:1`，1280×800，`-SecurityTypes VncAuth`，只跑了 `xclock` / `xlogo` / `xev`）；服务端 `target/debug/assets-server`（`0.0.0.0:3001`）；浏览器 `google-chrome --headless` + Playwright（`/tmp/e2e_vnc2.cjs`，日志 `/tmp/e2e_vnc2.log`）。
+
+| # | 实际结论 | 证据 |
+|---|---|---|
+| S1 | **不通过（RDP 侧，走 Gateway 分支）** | `RdpBackend` 的 WS 传输不是裸字节泵：`ConfigBuilder` 实机字段（读 `node_modules` 里 `@devolutions/iron-remote-desktop@0.12.1` + `-rdp@0.8.0` 产物核对）是 `withDestination` / `withProxyAddress` / `withAuthToken`（三者必填，缺一 `build()` 直接抛）+ `withUsername` / `withPassword` / `withServerDomain` / `withDesktopSize` / `withWebSocketProtocols` / `withExtension`，**没有** `withServerUrl`；其中 `withProxyAddress` 的语义是 **RDCleanPath 代理（Devolutions Gateway）**，不是任意 WS↔TCP 桥。平台中继按 §D1 只做字节透明转发，没有 Gateway 时握手就停，浏览器拿不到 RDP 画面（前端 `RdpViewer` 已按此把失败翻译成「需 Gateway」提示） ⇒ 按本节「不通过怎么办」改挂 **Devolutions Gateway（`jet`）**，`withProxyAddress` 指向 Gateway |
+| S2 | **裸字节** | 连接后第一帧 12 B 即 `RFB 003.008\n`；服务端原样回显子协议；发 `Text` 帧 → 立即 4400 关闭（`close_reason=protocol_violation`） |
+| S3 | **未验证**（被 S1 阻塞） | 无 Gateway、无 xrdp 目标机，`xrdp.ini` 的 `tls` / `negotiate` 组合未上机 |
+| S4 | **通过（出图 + 打字）**，剪贴板未测 | 浏览器 canvas 出现 xclock / xlogo / xev 三个窗口（截图 `/tmp/e2e_vnc2_connected.png`）；在远端 xev 窗口键入 `CLINE` → 目标机 `xev` 记录 `keysym 0x43/0x4c/0x49/0x4e/0x45` 的 `KeyPress`；编码由 TigerVNC 与 noVNC 自协商（主端不关心） |
+| S5 | 未做严格采样 | 单会话中继期间 API 进程 RSS `103.2 MB → 103.5 MB`（整进程口径，含其它路由）；CPU 未单独采样 |
+| S6 | **通过** | 同一票据第二次升级 → `401 会话票据无效或已过期`；`DELETE /sessions/{id}` → WS **12 ms** 内收到 `1000 closed by user`；WS 断开后审计行 `closed` 且 `bytes_in/bytes_out` 非 0（浏览器会话 `388 / 7922`） |
+
+> 由 S1 ⇒ 分叉决策第 2 条生效：**VNC 按本方案交付；RDP 未闭环，必须等 Gateway 接入后再放量**（前端 `DesktopViewer` 对 `rdp` 目前只给「需 IronRDP + Gateway」提示，未接 WASM）。完整证据与偏差清单见 §11.5。
+
 **分叉决策**（spike 结束后必须二选一，不允许悬空）：
 
 - S1–S4 全通过 ⇒ 按本方案 P1 → P2 推进。
 - S1 不通过 ⇒ RDP 侧改挂 Devolutions Gateway（免费版），平台只做「票据 + 到 Gateway 的 WS 中继」；其余章节不变（VNC 侧不受影响）。
 - S3 完全不通过且不接受 Gateway ⇒ RDP 资产本期不做，只交付 VNC；或退到 §2 D1 方案 B（服务端转码），另立文档。
+
+#### 9.3.2 S1 失败面排查表（RDP `kind()=4/5` 的四种落点）
+
+`kind()=5`（ProxyConnect）且 `rdcleanpathDetails()` 为空 ⇒ 失败发生在 **WebSocket 建连阶段**，还没走到 RDCleanPath 交换。浏览器 WebSocket API 拿不到握手状态码，四种落点在客户端**都只显示 `WebSocket is Closed`**，所以必须靠服务端日志（2026-12-25 起 `session_ws` 三个拒绝点各一条 `warn!`）区分：
+
+| 代号 | 落点 | 客户端可见 | 服务端证据 | 处理 |
+|---|---|---|---|---|
+| A | 票据过期 / 已消费（401） | `failed to connect to … (WebSocket is \`Closed\`)`，无 details | `warn! … 票据无效 / 已过期 / 已消费（401）`（**不带票据值**） | 断开后重新连接换新票据；RDP 路径在「签票 → 开 WS」之间要做 5 MB 级动态 import + WASM 编译，60s TTL 有超期风险（须预热 WASM） |
+| B | `open_stream()` 失败（502） | 同上 | `warn! … 目标建连失败（502）` + `ops_desktop_target.last_error` | 先点「测试连通性」；查准入（`DESKTOP_ALLOWED_CIDRS` / `_PORTS`）与目标机防火墙 |
+| C | 路由 / 版本不匹配（404） | 同上 | **无任何 `warn!`**（请求根本进不到 handler） | 确认跑的是带 `/api/ops/desktop/sessions/{sessionId}/ws` 的最新二进制（`cargo build -p assets-platform`），别用旧进程 |
+| D | 101 后立刻关闭 | 同上（可能伴随 close code 4400 / 4408 / 4502） | 审计行 `close_reason`（`protocol_violation` / `idle_timeout` / `target_closed` …） | 子协议改为回显客户端（§5.2）；`Text` 帧违规 → 4400；空闲 30s×N → 4408 |
+
 ---
 
 ## 10. 风险与限制
@@ -686,6 +725,8 @@ S6 结论：票据单次消费=是/否｜DELETE 到 WS 关闭=__ms
 | L3 | **RDP 渲染器留白** | `DesktopViewer` 对 `rdp` 只给「需安装 IronRDP 包」提示，**未接** IronRDP WASM | 依赖 L2 的 S1/S2 结论：走自研泵则按 `ConfigBuilder` 实际字段接线；走 Gateway 则前端只改 `withServerUrl` 指向 Gateway |
 | L4 | **`crates/ws-spike` 仍在工作区里** | 它是 `crates/*` 通配成员，会参与全量构建（目前无害，编译已验证） | spike 结论落档后删除：`Remove-Item -Recurse -Force apps\backend\src-tauri\crates\ws-spike, script\spike`（无需改根 `Cargo.toml`） |
 
+> **2026-12-25 状态更新**：**L1 已关闭**（`cargo test -p service --lib desktop` 9 passed、`cargo test -p api --lib desktop` 7 passed）；**L2 已有结论**——S1 **不通过**（RDP 需 Gateway）、S2/S4/S6 通过、S3 未验证（见 §9.3.1，浏览器段验证的是**平台中继**而非 `ws-spike`）；**L3 已接线**（`DesktopViewer` 的 `rdp` 分支渲染 `RdpViewer`，IronRDP WASM 真实调用；唯因 S1，必然报「需 Devolutions Gateway」）；**L4 未处理**（`crates/ws-spike` 仍在）。
+
 ### 11.3 未纳入本期、按原计划后置
 
 | 项 | 归属 |
@@ -701,6 +742,55 @@ S6 结论：票据单次消费=是/否｜DELETE 到 WS 关闭=__ms
 2. RDP 要放量必须额外满足：S1 通过（或已接 Gateway）且 S3（xrdp `security_layer` 组合）有明确可用配置。
 3. 目标机侧必须已完成《远程桌面目标机（xrdp+TigerVNC）安装与安全配置清单》§6 的双层收口，否则**禁止上线**（等于把 3389/590x 暴露到公网）。
 
+> **2026-12-25 复核**：第 1 条已满足（L1 单测全绿 + VNC 端到端通过，见 §11.5）；第 2 条**未满足**（S1 不通过，RDP 只能等 Gateway 接入，见 §9.3.1）。
+
+### 11.5 2026-12-25 实机端到端验证（VNC 通过 / RDP 阻塞）
+
+**运行环境**：`next dev -p 1480`（Next 16.4 + Turbopack，`next.config.js` 为 `output: 'export'` 静态导出）+ `target/debug/assets-server`（`0.0.0.0:3001`，`LD_LIBRARY_PATH=<src-tauri/target/debug>` 启动，`OPS_DESKTOP_ENABLED=true`，日志 `/tmp/server.log`）；租户 `默认厂区`（schema `single`）；目标 `vnc-self-97` = `192.168.0.97:5901`（本机 `Xtigervnc :1` 1280×800，`-SecurityTypes VncAuth`，`-localhost no`，无 WM，只起 `xclock` / `xlogo` / `xev`，`xev` 事件写 `/tmp/xev1.log`）；浏览器 `/usr/bin/google-chrome --headless` 由 Playwright 驱动。
+
+**浏览器端跑通的链路**（`/tmp/e2e_vnc2.cjs` → `/tmp/e2e_vnc2.log`）：
+
+| 步 | 观察到的证据 |
+|---|---|
+| 登录 | `POST /api/auth/login` 200；`POST /api/tenants/switch {tenant_id:1}` 200 |
+| 打开 | `/ops/desktop` 列出 `vnc-self-97`；点「连接」→ `POST /api/ops/desktop/sessions` 200 |
+| 中继 | WS `ws://127.0.0.1:3001/api/ops/desktop/sessions/394810623361290240/ws?ticket=…` 升级成功，第一帧 12 B = `RFB 003.008` |
+| 画面 | `canvas` 挂载、状态徽标 CONNECTED、稳态累计 8 帧 / 7872 B；截图 `/tmp/e2e_vnc2_connected.png` 显示 xclock + xlogo + xev |
+| 输入 | 鼠标点进远端 xev 窗口（远端坐标 800,200 ← canvas 框 `{x:697,y:315.3,w:782,h:488.75}` 按 1280×800 换算）后键入 `CLINE`，目标机 `xev` 记录 `KeyPress`：`keysym 0x43/0x4c/0x49/0x4e/0x45`（C/L/I/N/E） |
+| 断开 | 点「断开」→ `DELETE /sessions/{id}` 200 → WS 关闭（frames=9 / 7922 B）→ canvas 归零；审计行 `closed / forced / bytes_in=388 / bytes_out=7922` |
+
+**接口级断言**（Node 24 全局 `WebSocket`，`/tmp/wsprobe.mjs` + `/tmp/wsprobe2.mjs`）：
+
+| 断言 | 结果 |
+|---|---|
+| 子协议回显 | `ws.protocol === "binary"` |
+| 帧形态（§5.2 裸字节） | `frame#1 = "RFB 003.008\n"`，12 B |
+| 票据单次消费 | 同票据二次升级 → `HTTP 401 {"code":401,"message":"会话票据无效或已过期"}` |
+| `Text` 帧 | 服务端 `4400 text frame` 关闭，审计 `close_reason=protocol_violation` |
+| 客户端正常断开 | 审计 `closed / client_closed`，`bytes_out=12` |
+| `DELETE` 强制关闭（§9.2 第 6 条） | WS 在 **12 ms** 内收到 `1000 "closed by user"`，审计 `closed / forced` |
+
+**本次为跑通链路补的代码**（`crates/service/src/desktop_service.rs`，`crates/api/src/lib.rs` 启动任务）：
+
+- 问题：并发配额按**进程内 hub 条目数**算，而 `close_session` 只做 `cancel.notify_waiters()`；用户开了会话却没连 WS（关页面 / 票据过期）时条目永远留在 hub 里，`opening` 审计行也永远不收尾 ⇒ 实测连开 3 次即第 2 次起全部 `400 当前已有 2 个远程桌面会话，已达上限 2`。
+- 改法：`SessionEntry` 增加 `attached: AtomicBool` / `opened_at: Instant`；`stale_after() = max(2 × DESKTOP_TICKET_TTL_SECS, 120s)`；`is_stale_opening(attached, opened_for, stale_after)` 判据；`reap_stale_sessions()` 摘条目并把审计行收尾为 `close_reason=ticket_expired`；`spawn_idle_reaper()` 每 30s 跑一轮（进程内只启动一次）；`open_session()` 入口先跑一轮；`attach_session()` 置 `attached=true`（已连上的会话交给 `desktop_relay::pump` 的 4408 空闲回收，两处不重叠）。
+- 实证：03:17:55 打开的两条 `opening` 在 03:20:02（127s，命中 30s 轮询）被回收并打日志 `远程桌面会话票据过期仍未连上，已回收配额`，03:20:40 重新开会话 200；`cargo test -p service --lib desktop` → **9 passed**（含 `stale_after_keeps_grace_floor` 等 5 条新增）。
+
+**偏差与已知限制（随上线记录）**：
+
+| 项 | 事实 | 处置 |
+|---|---|---|
+| RDP 未闭环 | `iron-remote-desktop-rdp` 需要 Gateway 形态的 WS 传输，纯字节泵不成立（§9.3.1 S1） | 本期只交付 VNC；RDP 侧已接 IronRDP WASM（`RdpViewer`），失败按 §6.5「IronError 翻译口径」如实报「代理连接失败 / RDCleanPath 握手失败 + 需 Devolutions Gateway」；放量前先接 Gateway 再补 §9.3 的 S3 |
+| RDP 报错只显示 `[object Object]` | `IronError` 没有 `message` 字段（只有 `kind()` / `backtrace()` / `rdcleanpathDetails()`），旧 `describeIronError` 落到 `String(err)`；且 `hint && !error` 把「需 Gateway」提示在出错时整个藏掉 | 2026-12-25 已修：抽出 `apps/web/src/components/Ops/ironError.ts`（按真实形状取值、全部 `try/catch`、任何输入都不产出 `[object Object]`）与 `apps/web/src/tests/components/ops/ironError.test.ts`（14 条）；`hint` 改为与 `error` 同时可见；`session.run()` 的 rejection 不再被静默吞掉 |
+| 静态导出 → 无 COOP/COEP | `next.config.js` 为 `output: 'export'`，没有服务端响应头可加 `Cross-Origin-Opener-Policy` / `Cross-Origin-Embedder-Policy` | noVNC 不依赖 `SharedArrayBuffer`，VNC 不受影响；将来接 WASM 版 RDP（或自研）时必须由 nginx / 反代补 `COOP/COEP`（或在静态托管层加头发） |
+| `ops_desktop_*` 在租户 schema 内 | 目标与会话表随租户 schema 建（`single` / `elco` 各一份），切租户后看到的是另一套数据 | 运维文档与验收脚本必须先 `POST /api/tenants/switch`；跨租户看不到彼此的目标/会话（符合设计） |
+| 进程重启遗留孤儿行 | hub 是进程内的，重启后 `opening/active` 行没有对应条目，`reap_stale_sessions()` 只扫 hub，覆盖不到 | 与 SSH 终端同构（`ssh_service::reap_once` 同样只看 hub），本次未改公共逻辑；已在环境里人工收尾 2 行（`elco`，`close_reason=server_restart`）。上线前按需补一条「启动时清理无 hub 条目的旧行」或定期 SQL |
+| 关闭码 WARN | 客户端主动关闭时 `pump` 先 `writer.shutdown()` 再 `send(Close(None))`，日志有 `关闭 WS 失败 error=WebSocket protocol error: Sending after closing is not allowed`（WARN） | 不影响审计收敛（`client_closed` 正常落库）；服务端强制关闭路径是标准 `1000 closed by user` |
+| 无桌面环境 | 自验机没有 WM，`Xtigervnc` 报 unix socket 警告（无害）；只有 xclock/xlogo/xev | 真实桌面需按《远程桌面目标机（xrdp+TigerVNC）安装与安全配置清单》装 `xrdp` / `tigervnc-server` 并做端口收口 |
+| dev 期前端必须用 `http://localhost:1480` | Next 16 默认拦截跨源 dev 资源（`127.0.0.1` 访问会被 `Blocked cross-origin request to Next.js dev resource /_next/hmr` 拦掉，页面停在「正在连接服务器…」不水合） | 仅影响本地 dev 自验；要在 `127.0.0.1` 调试，需在 `next.config.js` 加 `allowedDevOrigins: ['127.0.0.1']`（本次未改配置） |
+
+**本次自动化回归**：`cargo test -p remote-desktop` **14 passed**、`cargo test -p service --lib desktop` **9 passed**、`cargo test -p api --lib desktop` **7 passed**（`desktop_ticket` 4 条：单次消费 / 绑定字段 / TTL 覆盖 / 未知票据 + `desktop_routes` 3 条）、`cargo test -p apidoc` **8 passed**、`pnpm --filter web exec tsc --noEmit` **0 错误**。
+
 ---
 
 ## 12. 变更记录
@@ -709,3 +799,6 @@ S6 结论：票据单次消费=是/否｜DELETE 到 WS 关闭=__ms
 |---|---|---|
 | 2026-12-08 | 初稿 | 形态定为「纯中继（A）+ 浏览器端解码」；给出 10 REST + 1 WS 契约、两表 DDL、10 条权限点 + 菜单 66 / 按钮 193–198、P0 spike 六条验收口径；目标机安装与加固独立成文 |
 | 2026-12-08 | 实施 P1/P2 骨架 | 新增 §11「实施进度与遗留」；`remote-desktop` crate / `desktop_service` / `desktop_ticket` / `desktop_relay` / `desktop_routes` / 种子 / 前端 service 与页面全部落盘；`cargo check -p service -p api -p apidoc` 与 `tsc --noEmit` 均 EXIT=0；订正 §5.1（VNC 密码必然到前端）与 §5.3（票据失效 401） |
+| 2026-12-25 | 实机端到端验证（VNC 通过 / RDP 阻塞）+ 陈旧会话回收 | 新增 §9.3.1（S1 不通过 → 走 Gateway 分支；S2/S4/S6 通过；S3 未验证）与 §11.5（证据链 + 偏差表）；`desktop_service.rs` 补 `stale_after` / `is_stale_opening` / `reap_stale_sessions` / `spawn_idle_reaper`（30s 轮询、`2×票据TTL 且 ≥120s`、未 attach 的 `opening` 摘条目并写 `ticket_expired`），`api/src/lib.rs` 启动任务，`open_session()` 入口先回收；`service` desktop 单测 7 → 9 条；回归：`remote-desktop` 14 / `service --lib desktop` 9 / `api --lib desktop` 7 / `apidoc` 8 / `tsc --noEmit` 0 |
+| 2026-12-25 | RDP 报错文案修复（`[object Object]`）+ 提示不再被吞 | 新增 §6.5「IronError 翻译口径」；新增 `apps/web/src/components/Ops/ironError.ts`（`IRON_ERROR_KIND` / `describeIronError` / `ironErrorSnapshot`，按 `index.d.ts` 真实形状取 `kind()` / `backtrace()` / `rdcleanpathDetails()`，任何 thrown 值都不产出 `[object Object]`）与 `apps/web/src/tests/components/ops/ironError.test.ts`（14 条）；`RdpViewer.tsx` 改引新模块、`hint` 改为与 `error` 同时可见、`session.run()` 的 rejection 落盘为错误态、`console.warn` 只记 `destination` / 去 ticket 的中继地址 / 错误快照；文档：§11.2 的 L3 状态改为「已接线」、§11.5 偏差表补两行；回归：`jest ironError` 14 passed / `tsc --noEmit` 0 / `eslint` 0 error（2 条改动前既有 warning） |
+| 2026-12-25 | P0 加固：票据脱敏 + 拒绝日志 + 子协议回显 | `ironError.ts` 新增 `redactSecrets()`（在 `readBacktrace` / `extractRawText` 两个唯一读出点统一脱敏，顺序固定「先脱敏 → 再截断」）与 `describeIronError(err, { relayUrl })` 的中继地址折叠；`RdpViewer.tsx` 两处调用传 `relayUrl`；`ironError.test.ts` 14 → 25 条（脱敏 7 + 折叠 3 + snapshot 脱敏 1）。`api/src/desktop_routes.rs`：`session_ws` 三个拒绝点各一条 `warn!`（票据值不进日志）、新增 `select_subprotocol()`（优先 `binary`，否则回显客户端请求的第一个，否则不下发）替换 `ws.protocols(["binary"])`，单测 +3。文档：§5.2 子协议实现口径、§6.5 补两条（脱敏强制 / 拒绝原因落日志）、新增 **§9.3.2 失败面排查表（A–D 四种落点）**、§9.3.1 S2 措辞同步；回归：`jest` 26 套全绿 / `tsc --noEmit` 0 / `eslint` 0 error（2 条既有 warning）/ `cargo test -p api --lib desktop` |

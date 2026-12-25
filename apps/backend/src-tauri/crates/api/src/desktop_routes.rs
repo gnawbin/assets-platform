@@ -12,10 +12,11 @@ use std::sync::Arc;
 
 use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::HeaderValue;
 use axum::response::Response;
 use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use service::desktop_service::{
     self, DesktopProbeView, DesktopSessionView, DesktopTargetInput, DesktopTargetView,
@@ -353,6 +354,27 @@ pub async fn close_session(
 
 // ======================== WebSocket ========================
 
+/// 选出要回显的 WS 子协议：优先 `binary`（noVNC 依赖），否则回显客户端请求的第一个
+///
+/// 为什么不能只写 `ws.protocols(["binary"])`：axum 的 `protocols()` 只在客户端**确实**
+/// 请求了列表中的某一项时才回 `Sec-WebSocket-Protocol`，否则整个头都不下发
+/// （`axum-0.8/src/extract/ws.rs` 的 `find`）。IronRDP 的浏览器端不请求 `binary`，
+/// 于是升级响应里一个子协议都没有 —— 这正是「101 之后立刻 Closed」这类难查失败的
+/// 候选原因之一（实施方案 §9.3.2 排查表 D）。改成「回显客户端请求的第一个」后，
+/// 客户端请求什么就拿到什么，不同客户端之间不再互相牵连；客户端没请求就仍不下发。
+fn select_subprotocol<'a>(requested: impl IntoIterator<Item = &'a HeaderValue>) -> Option<HeaderValue> {
+    let mut first: Option<HeaderValue> = None;
+    for proto in requested {
+        if proto.as_bytes().eq_ignore_ascii_case(b"binary") {
+            return Some(proto.clone());
+        }
+        if first.is_none() {
+            first = Some(proto.clone());
+        }
+    }
+    first
+}
+
 /// 远程桌面中继通道（票据鉴权，不经过 auth 中间件）
 #[utoipa::path(
     get,
@@ -373,13 +395,18 @@ pub async fn session_ws(
     State(state): State<Arc<DesktopRouterState>>,
     Path(session_id): Path<String>,
     Query(query): Query<DesktopWsQuery>,
-    ws: WebSocketUpgrade,
+    mut ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let session_id = parse_id(&session_id)?;
-    let claim = state
-        .tickets
-        .consume(&query.ticket, session_id)
-        .ok_or_else(|| ApiError::unauthorized("会话票据无效或已过期"))?;
+    let claim = state.tickets.consume(&query.ticket, session_id).ok_or_else(|| {
+        // 浏览器 WebSocket API 拿不到握手状态码（只报「连接关闭」），拒绝原因必须落服务端日志，
+        // 否则界面上只剩一个 `WebSocket is Closed`（§6.5 诊断口径）。**票据值绝不进日志**。
+        warn!(
+            session_id,
+            "远程桌面 WS 被拒绝：票据无效 / 已过期 / 已消费（401）"
+        );
+        ApiError::unauthorized("会话票据无效或已过期")
+    })?;
     let handle = desktop_service::attach_session(
         session_id,
         claim.user_id,
@@ -387,14 +414,35 @@ pub async fn session_ws(
         &claim.protocol,
     )
     .await
-    .map_err(map_service_error)?;
+    .map_err(|err| {
+        warn!(session_id, error = %err, "远程桌面 WS 被拒绝：会话挂载失败（409 / 404）");
+        map_service_error(err)
+    })?;
     // 建连放在升级之前：目标连不上时可以直接返回 502，而不是先切协议再断
     let stream = desktop_service::open_stream(session_id)
         .await
-        .map_err(|err| ApiError::new(502, err))?;
+        .map_err(|err| {
+            warn!(
+                session_id,
+                protocol = %claim.protocol,
+                error = %err,
+                "远程桌面 WS 被拒绝：目标建连失败（502）"
+            );
+            ApiError::new(502, err)
+        })?;
     debug!(session_id, protocol = %claim.protocol, "远程桌面中继开始");
-    // 关键：必须回显 binary 子协议，否则 noVNC 拿不到 ArrayBuffer 帧
-    Ok(ws.protocols(["binary"]).on_upgrade(move |socket| async move {
+    // 子协议：优先回显 `binary`（noVNC 拿 ArrayBuffer 帧依赖它），否则回显客户端请求的第一个，
+    // 见 `select_subprotocol` 的说明。旧写法 `ws.protocols(["binary"])` 对不请求 binary 的
+    // 客户端（IronRDP）一个子协议都不回。
+    if let Some(proto) = select_subprotocol(ws.requested_protocols()) {
+        debug!(
+            session_id,
+            subprotocol = %String::from_utf8_lossy(proto.as_bytes()),
+            "远程桌面 WS 子协议已选定"
+        );
+        ws.set_selected_protocol(proto);
+    }
+    Ok(ws.on_upgrade(move |socket| async move {
         let reason = super::desktop_relay::pump(
             socket,
             stream,
@@ -410,7 +458,8 @@ pub async fn session_ws(
 
 #[cfg(test)]
 mod tests {
-    use super::{DesktopWsQuery, parse_id};
+    use super::{DesktopWsQuery, parse_id, select_subprotocol};
+    use axum::http::HeaderValue;
 
     #[test]
     fn parse_id_accepts_snowflake_string() {
@@ -428,5 +477,26 @@ mod tests {
         assert!(serde_json::from_str::<DesktopWsQuery>("{}").is_err());
         let query: DesktopWsQuery = serde_json::from_str(r#"{"ticket":"t-1"}"#).unwrap();
         assert_eq!(query.ticket, "t-1");
+    }
+
+    #[test]
+    fn subprotocol_prefers_binary() {
+        // noVNC 同时请求多个时也要挑中 binary（旧写法 `protocols(["binary"])` 的结果）
+        let requested = [HeaderValue::from_static("base64"), HeaderValue::from_static("binary")];
+        let chosen = select_subprotocol(requested.iter()).unwrap();
+        assert_eq!(chosen, HeaderValue::from_static("binary"));
+    }
+
+    #[test]
+    fn subprotocol_echoes_first_requested_when_no_binary() {
+        // IronRDP 之类不请求 binary 的客户端：回显它请求的第一个，而不是一个都不回
+        let requested = [HeaderValue::from_static("ironrdp"), HeaderValue::from_static("other")];
+        let chosen = select_subprotocol(requested.iter()).unwrap();
+        assert_eq!(chosen, HeaderValue::from_static("ironrdp"));
+    }
+
+    #[test]
+    fn subprotocol_none_when_client_requests_nothing() {
+        assert!(select_subprotocol(std::iter::empty::<&HeaderValue>()).is_none());
     }
 }
