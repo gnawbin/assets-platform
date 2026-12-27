@@ -17,8 +17,13 @@
  * - **没有** `withServerUrl`（早期文档里的写法不存在）。
  *
  * ⚠️ 必读：`withProxyAddress` 语义是 **RDCleanPath 代理（Devolutions Gateway）**，
- * 不是「任意 WS ↔ TCP 桥」。本平台中继是字节透明的裸桥，因此这里把连接失败
- * 如实翻译成「需要 Gateway」的中文提示，而不是假装接通（§9.3 S1 的分叉决策）。
+ * 不是「任意 WS ↔ TCP 桥」。所以平台按 **拓扑 B（§9.3.3）** 做中继：
+ * 浏览器 → 平台 `session_ws` → 平台 WS 客户端 → Gateway `/jet/rdp` → 目标 3389。
+ * 这张票（`authToken`）是平台签的 RS256 ASSOCIATION JWT，由 `withAuthToken()` 放进
+ * RDCleanPath PDU 的 `proxy_auth`，网关解析 PDU 时才验签（不是握手层）。
+ *
+ * ⚠️ 另一条实机结论（§9.3.3 G5）：`connect()` resolve **之后必须调 `ui.setVisibility(true)`**，
+ * 否则 `<iron-remote-desktop>` 的 canvas 一直 `hidden`，界面是一片黑。
  *
  * 报错翻译在 `./ironError`：`IronError` 没有 `message` 字段（只有 `kind()` /
  * `backtrace()` / `rdcleanpathDetails()`），直接 `String(err)` 会渲染成
@@ -43,7 +48,7 @@ export interface RdpViewerProps {
     domain?: string | null;
     /** 前端只读：IronRDP 无 view-only 能力，这里只屏蔽指针/键盘事件 */
     viewOnly: boolean;
-    /** 会话票据（满足 `withAuthToken` 必填校验；裸中继不会校验它） */
+    /** RDP 代理令牌（平台签的 ASSOCIATION JWT，`withAuthToken()` 送进 `proxy_auth`） */
     authToken: string;
     /** 状态回调 */
     onStatus?: (status: DesktopConnectionStatus) => void;
@@ -82,9 +87,9 @@ interface IronRemoteDesktopElement extends HTMLElement {
 /** 建立会话的超时（秒）：超时说明代理握手没走通，避免界面一直转圈 */
 const CONNECT_TIMEOUT_MS = 15000;
 
-/** 失败后保留的结论性提示（实施方案 §9.3.1 S1：裸中继不满足 RDCleanPath 握手） */
+/** 失败后保留的结论性提示（实施方案 §9.3.3 拓扑 B：失败点在平台 ↔ Gateway 或 Gateway ↔ 目标） */
 const IRON_GATEWAY_HINT =
-    'RDP 侧结论见实施方案 §9.3 S1：裸中继不满足 IronRDP 的 RDCleanPath 握手，需接入 Devolutions Gateway（或改用 VNC 目标）。';
+    'RDP 走「平台 → Devolutions Gateway → 目标 3389」（实施方案 §9.3.3 拓扑 B）：先看服务端日志是 502（平台连不上 Gateway）还是网关日志（验签 / 连目标失败），也可先用「测试」探活目标，或改用 VNC 目标。';
 
 /** 展示用中继地址：去掉 `?ticket=`（票据不能进界面 / 日志，§6.4） */
 function displayEndpoint(wsUrl: string): string {
@@ -188,6 +193,8 @@ export default function RdpViewer({
                                 ),
                             ]);
                             if (disposed) return;
+                            // 实机结论（§9.3.3 G5）：canvas 默认藏在视口外，不调这一步界面是一片黑
+                            ui.setVisibility(true);
                             setLoading(false);
                             setError(null);
                             setHint(null);
@@ -228,7 +235,7 @@ export default function RdpViewer({
                                 (err as { message?: unknown } | null)?.message === 'CONNECT_TIMEOUT';
                             if (timedOut) {
                                 setError(
-                                    `RDP 握手超时（${CONNECT_TIMEOUT_MS / 1000}s）：IronRDP 需要 RDCleanPath 代理（Devolutions Gateway），平台当前中继是裸 TCP 字节桥。`
+                                    `RDP 握手超时（${CONNECT_TIMEOUT_MS / 1000}s）：平台已按拓扑 B 中继到 Devolutions Gateway，超时多为网关连不上目标 3389（网关日志），或平台到 Gateway 的这一跳不通（服务端 502）。`
                                 );
                                 console.warn('[RdpViewer] RDP 握手超时', {
                                     destination,

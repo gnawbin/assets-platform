@@ -19,6 +19,8 @@
     },
     "dependencies": {
         "@assets/shared": "workspace:*",
+        "@devolutions/iron-remote-desktop": "^0.12.1",
+        "@devolutions/iron-remote-desktop-rdp": "0.8.0",
         "@mantine/charts": "^9.8.1",
         "@mantine/code-highlight": "^9.8.1",
         "@mantine/core": "^9.8.1",
@@ -33,6 +35,7 @@
         "@mantine/tiptap": "^9.8.1",
         "@mdxeditor/editor": "^4.5.0",
         "@meta2d/core": "2.0.1",
+        "@novnc/novnc": "^1.7.0",
         "@opentelemetry/api": "~1.10.0",
         "@opentelemetry/api-logs": "^0.223.2",
         "@opentelemetry/exporter-logs-otlp-http": "^0.301.2",

@@ -56,6 +56,8 @@ pub mod ssh_monitor_service;
 pub mod sftp_service;
 // 图形远程桌面（VNC / RDP）：目标 CRUD + 探活 + 会话 hub + 审计（字节泵在 api 层）
 pub mod desktop_service;
+// 图形远程桌面：RDP 拓扑 B 的 Devolutions Gateway 关联令牌签发（§9.3.3）
+pub mod desktop_gateway;
 pub mod tenant_service;
 pub mod user_service;
 

@@ -82,7 +82,8 @@ sudo setsebool -P xrdp_execmem 1   # 仅在 AVC 明确要求时开
 
 ```ini
 [Globals]
-; 先用 tls：WASM 客户端（iron-remote-desktop-rdp）对 NLA 的兼容性需按实施方案 §9.3 S3 实测后再决定是否改 negotiate
+; tls 是保守默认：2026-12-25 C0 spike 已实测 negotiate 下 IronRDP WASM 经 Devolutions Gateway 可登录到桌面
+; （实施方案 §9.3.3 G6），但 NLA 未单独验证 ⇒ 拿不准就保持 tls
 security_layer=tls
 crypt_level=high
 bitmap_cache=true
@@ -446,3 +447,4 @@ sudo firewall-cmd --reload
 | 日期 | 变更 | 说明 |
 |---|---|---|
 | 2026-12-08 | 初稿 | 覆盖 Ubuntu / Debian / RHEL 系安装、xrdp 与 TigerVNC 关键配置、防火墙双层收口、11 项加固、排障对照表、一键脚本与回滚；与实施方案 §0.2 / §9.3 / §10 口径一致 |
+| 2026-12-25 | §4.1 `security_layer` 注释补实测口径 | 依据实施方案 §9.3.3 G6（C0 spike：浏览器 → Devolutions Gateway → xrdp 3389 出图），`security_layer=negotiate` 下 IronRDP WASM 能正常拉起 xrdp 登录框（`withUsername` 预填用户名、密码在 xrdp 会话选择框里填）；**默认仍写 `tls`**，NLA 未单独验证；§7 排障表「报 NLA / SASL / CredSSP 错误 → 先改 `tls`」不变 |

@@ -8,7 +8,8 @@
  *
  * 关注点：
  * 1. 任何 thrown 值都不得渲染出 `[object Object]`（含 WASM 对象、`Object.create(null)`）；
- * 2. `kind()` 7 个枚举值的中文映射，以及 4 / 5 必须带「需 Devolutions Gateway」的可操作说明；
+ * 2. `kind()` 7 个枚举值的中文映射，以及 4 / 5 必须带拓扑 B 的可操作说明
+ *    （平台 → Devolutions Gateway → 目标，§9.3.3；RDP 已不再是「没接 Gateway」的裸中继）；
  * 3. `rdcleanpathDetails()` 四个字段都要被翻译；
  * 4. 跨 WASM 边界的方法抛异常时不能把组件打崩（全部 try/catch）。
  */
@@ -17,6 +18,7 @@ import {
     describeIronError,
     ironErrorSnapshot,
     redactSecrets,
+    IRON_ERROR_ACTION,
     IRON_ERROR_KIND,
     type IronRdcCleanPathDetails,
 } from '@/components/Ops/ironError';
@@ -54,10 +56,30 @@ describe('describeIronError', () => {
         expect(describeIronError(ironError({ kind: () => 9 }))).toContain('错误码 9');
     });
 
-    it('kind=4 带 RDCleanPath 说明', () => {
+    it('kind=4 带拓扑 B 的 RDCleanPath 说明', () => {
         const text = describeIronError(ironError({ kind: () => 4 }));
         expect(text).toContain('RDCleanPath 代理握手失败');
-        expect(text).toContain('裸 TCP 字节桥');
+        expect(text).toContain('拓扑 B');
+        // 不再是「裸 TCP 字节桥」那套旧口径：RDP 现在已经接了 Gateway
+        expect(text).not.toContain('裸 TCP 字节桥');
+    });
+
+    it('kind 4 / 5 的可操作说明都能定位到「网关这一跳」（导出的常量）', () => {
+        expect(IRON_ERROR_ACTION[4]).toContain('Devolutions Gateway');
+        expect(IRON_ERROR_ACTION[4]).toContain('rdp_auth_token');
+        expect(IRON_ERROR_ACTION[5]).toContain('502');
+        expect(IRON_ERROR_ACTION[5]).toContain('503');
+    });
+
+    it('HTTP 502 / 503 的说明指向「平台 ↔ Gateway」而不是目标机', () => {
+        const text502 = describeIronError(
+            ironError({ kind: () => 5, rdcleanpathDetails: () => ({ httpStatusCode: 502 }) })
+        );
+        expect(text502).toContain('代理 HTTP 502（平台连不上 Devolutions Gateway');
+        const text503 = describeIronError(
+            ironError({ kind: () => 5, rdcleanpathDetails: () => ({ httpStatusCode: 503 }) })
+        );
+        expect(text503).toContain('代理 HTTP 503（RDP 未配置 Devolutions Gateway');
     });
 
     it('rdcleanpathDetails 四个字段都被翻译，顺序是 details 在前、根因在后', () => {

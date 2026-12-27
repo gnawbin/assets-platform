@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 /**
- * dev-clean.cjs —— 清理「挂起 / 僵死」的 Tauri + Next.js 开发进程
+ * dev-clean.cjs —— 清理「挂起 / 僵死」的 Tauri + Next.js / 后端 HTTP 开发进程
  *
- * 背景：开发进程被 Ctrl+Z（SIGTSTP）或被终端/IDE 挂起后忘记恢复时，进程会停在
+ * 背景一（前端）：开发进程被 Ctrl+Z（SIGTSTP）或被终端/IDE 挂起后忘记恢复时，进程会停在
  * T（stopped）状态，但**依然持有** :1480 的监听套接字和 ~/.cargo/.package-cache 的
  * 文件锁。于是下一次 `pnpm tauri-dev` 必然失败：
  *
@@ -11,14 +11,21 @@
  *     Error: listen EADDRINUSE: address already in use :::1480
  *     The "beforeDevCommand" terminated with a non-zero status code.
  *
+ * 背景二（后端）：用 `nohup ./target/debug/assets-server > /tmp/server.log 2>&1 &`
+ * 之类的命令起的后端会变成孤儿进程（ppid=1）继续占着 API 端口（默认 :3001），
+ * 之后 `pnpm dev:server` 必然报：
+ *
+ *     绑定 TCP 监听地址 0.0.0.0:3001 失败: 端口已被占用（Address already in use (os error 98)）
+ *
  * 用法：
  *     pnpm dev:kill                        # 清理本项目残留的开发进程
  *     node script/dev-clean.cjs --dry-run   # 只列出将要清理的进程
  *
  * 说明：
  *   - 停止（T）状态的进程收不到 SIGTERM，所以先发 SIGCONT 再发 SIGTERM；
- *   - 只处理与本仓库相关的进程（tauri dev 链 / 本端口上的 next dev / cwd 在仓库内的 cargo），
- *     不会误杀其他项目；
+ *   - 只处理与本仓库相关的进程（tauri dev 链 / 本端口上的 next dev / cwd 在仓库内的 cargo
+ *     与 assets-server），不会误杀其他项目；
+ *   - 收尾会同时复核「前端端口」与「后端 API 端口」是否都已释放；
  *   - 脚本不改动仓库里的任何文件，可随时重复执行。
  */
 
@@ -72,7 +79,48 @@ function resolveDevPort() {
     return 1480;
 }
 
+/** 从 .env.toml 文本里取 [api] 段的 port（取不到返回 null） */
+function resolveApiPortFromToml(text) {
+    let inApiSection = false;
+    for (const raw of text.split(/\r?\n/)) {
+        const line = raw.trim();
+        // 段头：`[api]` 之后只认它下面的 port，避免把 `[postgres] port = 5432` 当成 API 端口
+        if (line.startsWith('[')) {
+            inApiSection = line === '[api]';
+            continue;
+        }
+        if (!inApiSection) continue;
+        const match = /^port\s*=\s*(\d+)/.exec(line);
+        if (match) return Number(match[1]);
+    }
+    return null;
+}
+
+/**
+ * 后端 API 端口：优先 `apps/backend/.env.toml` 的 `[api] port`
+ * （`bootstrap::config` 会用它**无条件覆盖**同名环境变量 `API_PORT`，所以它才是权威值），
+ * 读不到再回落 `API_PORT`，最后 3001。
+ */
+function resolveApiPort() {
+    try {
+        const text = fs.readFileSync(path.join(repoRoot, 'apps/backend/.env.toml'), 'utf8');
+        const port = resolveApiPortFromToml(text);
+        if (port) return port;
+    } catch {
+        // 读不到就退到环境变量 / 默认值
+    }
+    const fromEnv = Number(process.env.API_PORT);
+    return Number.isInteger(fromEnv) && fromEnv > 0 ? fromEnv : 3001;
+}
+
 const PORT = resolveDevPort();
+const API_PORT = resolveApiPort();
+
+/** 收尾复核的两个端口：前端（Next.js / Tauri）与后端 HTTP API */
+const WATCHED_PORTS = [
+    { label: '前端', port: PORT },
+    { label: '后端 API', port: API_PORT },
+];
 
 /** Linux 下读取进程工作目录，用于把 cargo 进程限定在本仓库内 */
 function cwdOf(pid) {
@@ -116,6 +164,10 @@ function isTarget(proc) {
 
     // tauri dev 编译出来的开发二进制（target/debug/assets-platform 等）
     if (/target[/\\]debug[/\\]/.test(args) && inRepo(pid, args)) return true;
+
+    // 无头后端二进制（含 release 构建）：`./target/debug/assets-server` 等，
+    // 常见于 nohup/setsid 起出来的孤儿进程，会一直占着 API 端口（默认 3001）
+    if (/(^|[\\/])assets-server\b/.test(args) && inRepo(pid, args)) return true;
 
     return false;
 }
@@ -175,13 +227,13 @@ function signal(pid, sig) {
     }
 }
 
-/** 端口是否仍被监听（ss → lsof → netstat 逐级降级） */
-function portListeners() {
-    const ss = sh(`ss -ltnp 2>/dev/null | grep ':${PORT} '`);
+/** 某端口是否仍被监听（ss → lsof → netstat 逐级降级） */
+function portListeners(port) {
+    const ss = sh(`ss -ltnp 2>/dev/null | grep ':${port} '`);
     if (ss) return ss;
-    const lsof = sh(`lsof -nP -iTCP:${PORT} -sTCP:LISTEN 2>/dev/null`);
+    const lsof = sh(`lsof -nP -iTCP:${port} -sTCP:LISTEN 2>/dev/null`);
     if (lsof) return lsof;
-    return sh(`netstat -ltnp 2>/dev/null | grep ':${PORT} '`);
+    return sh(`netstat -ltnp 2>/dev/null | grep ':${port} '`);
 }
 
 /** Cargo 包缓存锁的持有者 */
@@ -196,11 +248,13 @@ function sleep(ms) {
 }
 
 function reportResources() {
-    const listeners = portListeners();
-    if (listeners) {
-        logError(`端口 ${PORT} 仍被占用：\n${listeners}`);
-    } else {
-        logSuccess(`端口 ${PORT} 已释放`);
+    for (const { label, port } of WATCHED_PORTS) {
+        const listeners = portListeners(port);
+        if (listeners) {
+            logError(`${label}端口 ${port} 仍被占用：\n${listeners}`);
+        } else {
+            logSuccess(`${label}端口 ${port} 已释放`);
+        }
     }
 
     const holders = cargoLockHolders();
@@ -210,18 +264,18 @@ function reportResources() {
         logWarning(`Cargo 包缓存锁仍被持有：${holders.join(', ')}（执行 cargo 时会打印 Blocking waiting for file lock）`);
     }
 
-    logInfo('清理完成后重新启动：pnpm tauri-dev');
+    logInfo('清理完成后重新启动：pnpm dev:server（后端 HTTP）/ pnpm dev:web（前端 Web）/ pnpm tauri-dev（桌面壳）');
 }
 
 async function main() {
     logStep(`仓库：${repoRoot}`);
-    logStep(`前端端口：${PORT}${dryRun ? '（dry-run，不会真的结束进程）' : ''}`);
+    logStep(`前端端口：${PORT}，后端 API 端口：${API_PORT}${dryRun ? '（dry-run，不会真的结束进程）' : ''}`);
 
     const processes = listProcesses();
     const roots = processes.filter(isTarget);
     const targets = expandDescendants(processes, roots);
     if (targets.length === 0) {
-        logSuccess('没有发现残留的 Tauri / Next.js 开发进程');
+        logSuccess('没有发现残留的 Tauri / Next.js / 后端开发进程');
         reportResources();
         return;
     }

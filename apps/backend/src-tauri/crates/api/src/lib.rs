@@ -49,6 +49,8 @@ pub mod ssh_ticket;
 // 运维终端 SFTP：文件浏览 / 上传 / 下载（下载走一次性票据，单独装配）
 pub mod sftp_routes;
 // 图形远程桌面（VNC / RDP）：目标 CRUD + 会话票据 + WS 字节中继
+// `desktop_gateway` 是 RDP 拓扑 B 的上游 WS 客户端（平台 → Devolutions Gateway）
+pub mod desktop_gateway;
 pub mod desktop_relay;
 pub mod desktop_routes;
 pub mod desktop_ticket;
@@ -114,6 +116,10 @@ fn check_jwt_secret(secret: Option<&str>) -> anyhow::Result<()> {
 ///
 /// 单独抽出来是为了让「端口被占用」的提示可以被单测覆盖，
 /// 且保证 `start_http_server_with` 只在**绑定成功之后**才打印启动日志。
+///
+/// 调用顺序约束：`start_http_server_with` 把全部后台 `spawn_*` worker 排在
+/// [`bind_listener`] **成功之后**。端口被占用时进程必须零副作用退出——
+/// 否则那个注定失败的实例仍会写库（SSH 监控样本、SCADA 判定）并对外建连。
 async fn bind_listener(addr: SocketAddr) -> anyhow::Result<tokio::net::TcpListener> {
     match tokio::net::TcpListener::bind(addr).await {
         Ok(listener) => Ok(listener),
@@ -142,6 +148,27 @@ fn bind_error_message(addr: SocketAddr, err: &std::io::Error) -> String {
     } else {
         format!("绑定 TCP 监听地址 {} 失败: {}", addr, err)
     }
+}
+
+/// 由 `API_BIND` / `API_PORT` 计算监听地址（纯函数，便于单测）
+///
+/// 缺省语义与改造前保持一致：
+/// - `API_PORT` 缺失 / 空串 / 不可解析 → 回落 `3001`（不把服务拦在启动阶段）
+/// - `API_BIND` 缺失 / 空串 → `0.0.0.0`（避免桌面端 `localhost` 解析到 ::1 时连不上）
+///
+/// 只有 `bind:port` 组不成合法 [`SocketAddr`] 才返回 `Err`（提示里带原始取值）。
+fn resolve_listen_addr(bind: Option<&str>, port: Option<&str>) -> anyhow::Result<SocketAddr> {
+    let port: u16 = port
+        .map(str::trim)
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(3001);
+    let bind = bind
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .unwrap_or("0.0.0.0");
+    format!("{}:{}", bind, port)
+        .parse()
+        .map_err(|e| anyhow::anyhow!("API_BIND/API_PORT 非法（{}:{}）: {}", bind, port, e))
 }
 
 /// 启动 HTTP API 服务（可注入额外路由）
@@ -179,46 +206,16 @@ pub async fn start_http_server_with(
     // OAuth 2.1 传输护栏（§8.2）：启用 AS 且 issuer 为 http 时打印 WARN 横幅
     oauth_routes::warn_if_insecure_transport();
 
-    // ===== 后台清理任务（§7.7）：过期授权码 / 刷新令牌 / 浏览器会话 =====
-    // 每小时跑一次，失败只记日志（不 panic、不影响服务）。
-    spawn_cleanup_task();
-
-    // ===== 沙箱空闲回收（设计文档 §6.2）：未启用时内部直接返回 =====
-    service::sandbox_service::spawn_idle_reaper();
-
-    // ===== 沙箱审计保留期清理（每日一次；失败只 WARN）=====
-    spawn_sandbox_audit_cleanup();
-
-    // ===== SSH 会话空闲回收（方案 §4.3）：进程内只启动一次 =====
-    service::ssh_service::spawn_idle_reaper();
-
-    // ===== SSH 主机监控后台采集（内存 / 磁盘 / 系统 / 进程 + 趋势落库）=====
-    service::ssh_monitor_service::spawn_monitor_worker();
-
-    // ===== SCADA 心跳超时离线判定（离线边缘及其设备标记 offline）=====
-    service::scada_health_service::spawn_heartbeat_watchdog();
-
-    // ===== SCADA 后台维护清理（ingest 批次 / 同步日志 / 已恢复告警保留期）=====
-    service::scada_maintenance_service::spawn_maintenance_worker();
-
-    // ===== 容器终端会话空闲回收（仅 OPS_CONTAINER_EXEC_ENABLED=true 时生效）=====
-    service::container_exec_service::spawn_idle_reaper();
-
-    let port: u16 = std::env::var("API_PORT")
-        .unwrap_or_else(|_| "3001".to_string())
-        .parse()
-        .unwrap_or(3001);
-
     // 监听地址：`API_BIND` 指定网卡地址，缺省 `0.0.0.0`（与改造前一致，避免桌面端
     // `localhost` 解析到 ::1 时连不上 127.0.0.1 的回归）。
     //
     // 部署建议：
     // - 桌面形态：只需本机 WebView 访问，可设 `API_BIND=127.0.0.1` 收敛暴露面
     // - 无头服务端（crates/server）：建议 `API_BIND=127.0.0.1`，对外由 nginx 反代
-    let bind = std::env::var("API_BIND").unwrap_or_else(|_| "0.0.0.0".to_string());
-    let addr: SocketAddr = format!("{}:{}", bind, port)
-        .parse()
-        .map_err(|e| anyhow::anyhow!("API_BIND/API_PORT 非法（{}:{}）: {}", bind, port, e))?;
+    let addr = resolve_listen_addr(
+        std::env::var("API_BIND").ok().as_deref(),
+        std::env::var("API_PORT").ok().as_deref(),
+    )?;
 
     if !addr.ip().is_loopback() {
         tracing::warn!(
@@ -249,8 +246,43 @@ pub async fn start_http_server_with(
 
     // 先绑定再打印：端口被占用时不能出现「启动于 …」的假成功日志（曾导致排查时
     // 误以为服务已起来，实际是旧实例占着端口）。
+    //
+    // 绑定同时也是「后台任务」的启动闸门：所有 `spawn_*` worker 都排在 bind 成功之后。
+    // 曾经的顺序是「先 spawn 再 bind」，端口被占用时那个注定失败的进程仍会跑一轮
+    // SSH 主机监控采集（对 `ops_ssh_target` 发起 russh 建连并写样本）与 SCADA 判定，
+    // 既污染数据又违反「SSH 监控单实例」约定；现在 bind 失败即返回，进程零副作用。
     let listener = bind_listener(addr).await?;
     info!("HTTP API 服务启动于 http://{}", addr);
+
+    // ===== 以下后台任务只在「端口确实拿到」之后才启动 =====
+
+    // 后台清理任务（§7.7）：过期授权码 / 刷新令牌 / 浏览器会话
+    // 每小时跑一次，失败只记日志（不 panic、不影响服务）。
+    spawn_cleanup_task();
+
+    // 沙箱空闲回收（设计文档 §6.2）：未启用时内部直接返回
+    service::sandbox_service::spawn_idle_reaper();
+
+    // 沙箱审计保留期清理（每日一次；失败只 WARN）
+    spawn_sandbox_audit_cleanup();
+
+    // SSH 会话空闲回收（方案 §4.3）：进程内只启动一次
+    service::ssh_service::spawn_idle_reaper();
+
+    // SSH 主机监控后台采集（内存 / 磁盘 / 系统 / 进程 + 趋势落库）
+    service::ssh_monitor_service::spawn_monitor_worker();
+
+    // SCADA 心跳超时离线判定（离线边缘及其设备标记 offline）
+    service::scada_health_service::spawn_heartbeat_watchdog();
+
+    // SCADA 后台维护清理（ingest 批次 / 同步日志 / 已恢复告警保留期）
+    service::scada_maintenance_service::spawn_maintenance_worker();
+
+    // 容器终端会话空闲回收（仅 OPS_CONTAINER_EXEC_ENABLED=true 时生效）
+    service::container_exec_service::spawn_idle_reaper();
+
+    // 远程桌面陈旧会话回收（票据过期仍未连上的 opening 会话，释放并发配额）
+    service::desktop_service::spawn_idle_reaper();
     // `into_make_service_with_connect_info`：让 handler / 中间件能取到 TCP 对端地址，
     // `OAUTH_TRUSTED_CIDRS` 白名单在未配置 `TRUST_PROXY_HEADERS` 时依赖它。
     axum::serve(
@@ -1341,6 +1373,48 @@ mod tests {
         assert!(msg.contains("pkill -f target/debug/assets-server"), "{}", msg);
         assert!(msg.contains("[api] port"), "{}", msg);
         assert!(msg.contains("ASSETS_CONFIG_DIR"), "{}", msg);
+    }
+
+    // ===== 监听地址解析（API_BIND / API_PORT）=====
+
+    #[test]
+    fn resolve_listen_addr_defaults_to_all_interfaces_3001() {
+        let addr = resolve_listen_addr(None, None).expect("缺省应可解析");
+        assert_eq!(addr.to_string(), "0.0.0.0:3001");
+    }
+
+    #[test]
+    fn resolve_listen_addr_honours_bind_and_port() {
+        let addr = resolve_listen_addr(Some("127.0.0.1"), Some("3002")).expect("应可解析");
+        assert_eq!(addr.to_string(), "127.0.0.1:3002");
+    }
+
+    #[test]
+    fn resolve_listen_addr_bad_port_falls_back_to_3001() {
+        // 与历史行为一致：端口不可解析时回落 3001，而不是把服务拦在启动阶段
+        let addr = resolve_listen_addr(Some("127.0.0.1"), Some("not-a-port")).expect("应可解析");
+        assert_eq!(addr.port(), 3001);
+        // 空串等价于未配置
+        assert_eq!(
+            resolve_listen_addr(None, Some(""))
+                .expect("应可解析")
+                .port(),
+            3001
+        );
+        // 空 bind 等价于未配置（回落 0.0.0.0）
+        assert_eq!(
+            resolve_listen_addr(Some(""), Some("3001"))
+                .expect("应可解析")
+                .to_string(),
+            "0.0.0.0:3001"
+        );
+    }
+
+    #[test]
+    fn resolve_listen_addr_invalid_bind_is_rejected() {
+        let err = resolve_listen_addr(Some("999.999.999.999"), Some("3001"))
+            .expect_err("非法网卡地址必须报错");
+        assert!(err.to_string().contains("API_BIND/API_PORT 非法"), "{}", err);
     }
 
     #[test]

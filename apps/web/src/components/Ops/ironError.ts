@@ -22,14 +22,16 @@ export const IRON_ERROR_KIND: Record<number, string> = {
 };
 
 /**
- * `IronErrorKind` 4 / 5 的可操作说明（裸中继 vs Devolutions Gateway，实施方案 §9.3.1 S1）
+ * `IronErrorKind` 4 / 5 的可操作说明（拓扑 B：平台 → Devolutions Gateway → 目标，§9.3.3）
  *
- * 平台中继（`desktop_relay::pump`）是字节透明的裸桥，而 `withProxyAddress`
- * 的语义是 RDCleanPath 代理（Gateway），所以这两类失败在当前形态下是预期结果。
+ * 平台中继（`desktop_relay::pump_ws`）已经是 RDCleanPath 代理的一跳（连网关 `/jet/rdp`），
+ * 所以这两类失败不再意味着「没接 Gateway」，而是「这一跳或下一跳有问题」：
+ * 4 = 网关侧握手 / 验签 / 连目标失败，5 = 平台到网关的连接没建起来或平台票据失效。
+ * 导出给单测断言文案（避免改文案时把可操作提示改丢）。
  */
-const IRON_ERROR_ACTION: Record<number, string> = {
-    4: '平台中继是裸 TCP 字节桥，不会回 RDCleanPath 应答；需接入 Devolutions Gateway（或改用 VNC 目标）',
-    5: '到平台中继 / Gateway 的 WebSocket 没建起来：常见原因是票据已被消费或过期（60s 单次有效）、目标不可达（502），或中继不是 Gateway 形态；需接入 Devolutions Gateway（或改用 VNC 目标）',
+export const IRON_ERROR_ACTION: Record<number, string> = {
+    4: '平台已按拓扑 B 中继到 Devolutions Gateway，RDCleanPath 握手仍失败：多为网关验签不过（rdp_auth_token 过期、dst_hst 与目标不一致、私钥不是网关的 provisioner 私钥）或网关连不上目标 3389；查网关日志与平台日志',
+    5: '平台到 Devolutions Gateway 的连接没建起来：常见是平台票据已被消费或过期（60s 单次有效）、网关未启动 / 端口不可达（平台回 502）、网关未配置（平台回 503）、或目标不可达；先看服务端 warn 日志',
 };
 
 /** 平台中继 / RDCleanPath 常见 HTTP 状态码的补充说明（与 §4.2 / §5.3 契约为准） */
@@ -39,7 +41,8 @@ const HTTP_STATUS_HINT: Record<number, string> = {
     403: '无权访问该会话',
     404: '会话或路由不存在',
     409: '票据与会话不匹配',
-    502: '目标不可达',
+    502: '平台连不上 Devolutions Gateway（或网关连不上目标）',
+    503: 'RDP 未配置 Devolutions Gateway（DESKTOP_GATEWAY_URL / _PROVISIONER_KEY）',
     504: '目标连接超时',
 };
 

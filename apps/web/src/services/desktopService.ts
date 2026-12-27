@@ -4,8 +4,11 @@
  * 服务方法名即 httpAdapter 的命令名（`COMMAND_ROUTE_MAP` 已登记），
  * HTTP 模式下映射到 `/api/ops/desktop/**`；WS 通道走 `buildDesktopWsUrl`。
  *
- * 形态说明（方案 §2 D1）：平台只做「WebSocket 与 TCP 字节中继」，
- * 协议由目标机自带（xrdp / tigervnc / Windows RDP），前端用 noVNC / IronRDP WASM 渲染。
+ * 形态说明（方案 §2 D1 / §9.3.3 拓扑 B）：
+ * - VNC：平台做「浏览器 WS ↔ 目标机 TCP」字节中继；
+ * - RDP：平台做「浏览器 WS ↔ Devolutions Gateway `/jet/rdp`」字节中继（平台签发
+ *   `rdp_auth_token`，前端用 `withAuthToken()` 把它放进 RDCleanPath PDU 的 `proxy_auth`）。
+ * 渲染都在浏览器（noVNC / IronRDP WASM），平台不解析协议。
  */
 
 import { api } from '@/utils/api';
@@ -92,6 +95,11 @@ export interface OpenDesktopSessionResult {
     port: number;
     /** 仅当平台代管 VNC 凭证时返回 */
     vnc_password?: string | null;
+    /**
+     * RDP 代理令牌（仅 RDP 返回）：给 Devolutions Gateway 验签的 RS256 ASSOCIATION JWT，
+     * 前端交给 `withAuthToken()`（§9.3.3 G2/G3）。与 `ticket` 是两张票，别混用。
+     */
+    rdp_auth_token?: string | null;
 }
 
 // ======================== 服务方法 ========================

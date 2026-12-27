@@ -154,6 +154,12 @@ tokio = {version = "1.54.1", default-features = false, features = [
 parking_lot = "0.13.0"
 rayon = "1.12.0"
 tokio-util = {version = "0.7.20", features = ["full"]}
+# RDP 拓扑 B（实施方案 §9.3.3 G1）：平台作为 **WS 客户端** 连 Devolutions Gateway 的
+# `ws://<gateway>:7171/jet/rdp`，把浏览器那条 WS 的二进制帧原样转给网关。
+# 0.30.0 本来就在 Cargo.lock 里（kube-client 5.1 经 crates/ops-exec 的 `kube/ws` 引入，
+# 即容器终端），这里只补一条直接依赖：不新增下载、不改版本。默认特性 = connect + handshake，
+# 平台→网关这一跳是明文 ws://（对外那一跳的 TLS 由平台承担），因此不需要 TLS 特性。
+tokio-tungstenite = "0.30.0"
 # compression-gzip：网关可选响应压缩（GATEWAY_GZIP=1；CompressionLayer 默认排除 SSE）
 tower-http = {version = "0.7.1", features = ["cors", "trace", "compression-gzip"]}
 # ──────────────────────────────────────────────────────────────────────────────

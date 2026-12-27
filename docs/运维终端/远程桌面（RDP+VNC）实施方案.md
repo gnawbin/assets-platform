@@ -393,6 +393,7 @@ pub async fn pump(
 | 子协议 | VNC：客户端声明 `Sec-WebSocket-Protocol: binary`（noVNC 默认行为），服务端必须**原样回显**该子协议；RDP：按 `iron-remote-desktop-rdp` 的 Web 传输要求（§9.3 P0 定版）。**实现口径（2026-12-25 起）**：`select_subprotocol()` 优先回显 `binary`，客户端没请求 `binary` 时回显它请求的**第一个**，客户端不请求则不下发（旧写法 `ws.protocols(["binary"])` 对不请求 binary 的客户端一个子协议都不回，见 §9.3.1 S2 注） |
 | 客户端 → 服务端 | `Binary` 帧 = RFB / RDP 原始字节，**原样** `write_all` 到 TCP；`Text` 帧 = 协议违规，立即关闭（code 4400） |
 | 服务端 → 客户端 | TCP 读到的字节**原样**包成 `Binary` 帧；不做合并、不做分包、不加帧头 |
+| **上游（两条）** | VNC：目标机 TCP（`desktop_relay::pump`）；**RDP = 拓扑 B（§9.3.3）**：平台 → Devolutions Gateway `/jet/rdp`（`desktop_relay::pump_ws`）。浏览器侧规则两条上游完全一致，只是「原样写上游」的目标从 TCP 换成网关那条 WS；验签与连目标 3389 由网关负责 |
 | 心跳 | 服务端每 30s 发一次 `Ping`；收到任意帧（含 `Pong`）刷新空闲计时 |
 | 关闭码 | `1000` 正常；`1008` 票据无效/过期；`1011` 目标断开；`4400` 协议违规（收到文本帧）；`4408` 空闲超时；`4429` 并发超限；`4502` 后端连不上目标 |
 | 不支持的帧 | `Ping` / `Pong` 透传处理（由 axum 自动回 Pong），`Close` 立即收敛并写审计 |
@@ -406,8 +407,8 @@ pub async fn pump(
 | 404 | 目标已软删 / 跨租户访问 | `目标不存在` |
 | 401 | 票据无效、已过期或已被消费 | `票据无效或已过期，请重新打开会话` |
 | 429 | 单用户 / 单目标并发超限 | `并发会话已达上限（当前上限 {limit}），请先关闭其他会话` |
-| 502 | `connect` / `probe` 失败 | `目标不可达：{host}:{port}（{io_error}）` |
-| 503 | `OPS_DESKTOP_ENABLED=false` | `远程桌面功能未启用（OPS_DESKTOP_ENABLED=false）` |
+| 502 | `connect` / `probe` 失败；**RDP 拓扑 B 下还包括平台连不上 Devolutions Gateway**（WS 升级前建连失败，§9.3.3） | `目标不可达：{host}:{port}（{io_error}）` / `连接 Devolutions Gateway 失败：网关未启动 / 端口不可达 / 地址不是 /jet/rdp 入口` |
+| 503 | `OPS_DESKTOP_ENABLED=false`；**RDP 且未配置 Devolutions Gateway**（`DESKTOP_GATEWAY_URL` / `_PROVISIONER_KEY` 缺任一项、私钥读不到或解析不了） | `远程桌面功能未启用（OPS_DESKTOP_ENABLED=false）` / `RDP 需要 Devolutions Gateway（DESKTOP_GATEWAY_URL / DESKTOP_GATEWAY_PROVISIONER_KEY 未配置）` |
 | 504 | 连接超时（`connect_timeout_secs`） | `连接目标超时（{secs}s）` |
 
 > 全部错误经 `ApiError` + `ApiResponse` 统一包装，沿用 `ssh_routes.rs::map_service_error` 的写法；**不把凭证明文 / 密文 / 目标 IP 之外的内部细节放进响应**。
@@ -625,12 +626,14 @@ S6 结论：票据单次消费=是/否｜DELETE 到 WS 关闭=__ms
 |---|---|---|
 | S1 | **不通过（RDP 侧，走 Gateway 分支）** | `RdpBackend` 的 WS 传输不是裸字节泵：`ConfigBuilder` 实机字段（读 `node_modules` 里 `@devolutions/iron-remote-desktop@0.12.1` + `-rdp@0.8.0` 产物核对）是 `withDestination` / `withProxyAddress` / `withAuthToken`（三者必填，缺一 `build()` 直接抛）+ `withUsername` / `withPassword` / `withServerDomain` / `withDesktopSize` / `withWebSocketProtocols` / `withExtension`，**没有** `withServerUrl`；其中 `withProxyAddress` 的语义是 **RDCleanPath 代理（Devolutions Gateway）**，不是任意 WS↔TCP 桥。平台中继按 §D1 只做字节透明转发，没有 Gateway 时握手就停，浏览器拿不到 RDP 画面（前端 `RdpViewer` 已按此把失败翻译成「需 Gateway」提示） ⇒ 按本节「不通过怎么办」改挂 **Devolutions Gateway（`jet`）**，`withProxyAddress` 指向 Gateway |
 | S2 | **裸字节** | 连接后第一帧 12 B 即 `RFB 003.008\n`；服务端原样回显子协议；发 `Text` 帧 → 立即 4400 关闭（`close_reason=protocol_violation`） |
-| S3 | **未验证**（被 S1 阻塞） | 无 Gateway、无 xrdp 目标机，`xrdp.ini` 的 `tls` / `negotiate` 组合未上机 |
+| S3 | **未验证**（被 S1 阻塞；C0 后继见 §9.3.3 G6） | 无 Gateway、无 xrdp 目标机，`xrdp.ini` 的 `tls` / `negotiate` 组合未上机。**2026-12-25 C0 spike 补记**：`security_layer=negotiate` 下 IronRDP WASM 经 Devolutions Gateway 可拉起 xrdp 登录框（`withUsername` 预填用户名，密码在 xrdp 会话选择框里再填），`mstsc` 侧与 NLA 未单独测 |
 | S4 | **通过（出图 + 打字）**，剪贴板未测 | 浏览器 canvas 出现 xclock / xlogo / xev 三个窗口（截图 `/tmp/e2e_vnc2_connected.png`）；在远端 xev 窗口键入 `CLINE` → 目标机 `xev` 记录 `keysym 0x43/0x4c/0x49/0x4e/0x45` 的 `KeyPress`；编码由 TigerVNC 与 noVNC 自协商（主端不关心） |
 | S5 | 未做严格采样 | 单会话中继期间 API 进程 RSS `103.2 MB → 103.5 MB`（整进程口径，含其它路由）；CPU 未单独采样 |
 | S6 | **通过** | 同一票据第二次升级 → `401 会话票据无效或已过期`；`DELETE /sessions/{id}` → WS **12 ms** 内收到 `1000 closed by user`；WS 断开后审计行 `closed` 且 `bytes_in/bytes_out` 非 0（浏览器会话 `388 / 7922`） |
 
-> 由 S1 ⇒ 分叉决策第 2 条生效：**VNC 按本方案交付；RDP 未闭环，必须等 Gateway 接入后再放量**（前端 `DesktopViewer` 对 `rdp` 目前只给「需 IronRDP + Gateway」提示，未接 WASM）。完整证据与偏差清单见 §11.5。
+> 由 S1 ⇒ 分叉决策第 2 条生效：**VNC 按本方案交付；RDP 未闭环，必须等 Gateway 接入后再放量**（前端 `DesktopViewer` 的 `rdp` 分支**已接线** `RdpViewer` / IronRDP WASM，但没有 Gateway 时握手必然停在 WS 建连阶段，失败文案按 §6.5 翻成「需 Devolutions Gateway」，见 §11.2 L3）。完整证据与偏差清单见 §11.5。
+>
+> **2026-12-25 后继**：C0 spike 已在真实 Devolutions Gateway 上跑通「浏览器 → Gateway → xrdp 3389」并出图（含 `wss` 与令牌签发），参数集见 **§9.3.3**；平台侧的接线（票据 → Gateway 令牌 → 中继）随 C1/C2 落地。
 
 **分叉决策**（spike 结束后必须二选一，不允许悬空）：
 
@@ -638,9 +641,9 @@ S6 结论：票据单次消费=是/否｜DELETE 到 WS 关闭=__ms
 - S1 不通过 ⇒ RDP 侧改挂 Devolutions Gateway（免费版），平台只做「票据 + 到 Gateway 的 WS 中继」；其余章节不变（VNC 侧不受影响）。
 - S3 完全不通过且不接受 Gateway ⇒ RDP 资产本期不做，只交付 VNC；或退到 §2 D1 方案 B（服务端转码），另立文档。
 
-#### 9.3.2 S1 失败面排查表（RDP `kind()=4/5` 的四种落点）
+#### 9.3.2 S1 失败面排查表（RDP `kind()=4/5` 的五种落点）
 
-`kind()=5`（ProxyConnect）且 `rdcleanpathDetails()` 为空 ⇒ 失败发生在 **WebSocket 建连阶段**，还没走到 RDCleanPath 交换。浏览器 WebSocket API 拿不到握手状态码，四种落点在客户端**都只显示 `WebSocket is Closed`**，所以必须靠服务端日志（2026-12-25 起 `session_ws` 三个拒绝点各一条 `warn!`）区分：
+`kind()=5`（ProxyConnect）且 `rdcleanpathDetails()` 为空 ⇒ 失败发生在 **WebSocket 建连阶段**，还没走到 RDCleanPath 交换。浏览器 WebSocket API 拿不到握手状态码，A–D 四种落点在客户端**都只显示 `WebSocket is Closed`**（E 在 101 之后、带 details），所以必须靠服务端日志（2026-12-25 起 `session_ws` 各拒绝点都有 `warn!`，票据值不进日志）区分：
 
 | 代号 | 落点 | 客户端可见 | 服务端证据 | 处理 |
 |---|---|---|---|---|
@@ -648,6 +651,32 @@ S6 结论：票据单次消费=是/否｜DELETE 到 WS 关闭=__ms
 | B | `open_stream()` 失败（502） | 同上 | `warn! … 目标建连失败（502）` + `ops_desktop_target.last_error` | 先点「测试连通性」；查准入（`DESKTOP_ALLOWED_CIDRS` / `_PORTS`）与目标机防火墙 |
 | C | 路由 / 版本不匹配（404） | 同上 | **无任何 `warn!`**（请求根本进不到 handler） | 确认跑的是带 `/api/ops/desktop/sessions/{sessionId}/ws` 的最新二进制（`cargo build -p assets-platform`），别用旧进程 |
 | D | 101 后立刻关闭 | 同上（可能伴随 close code 4400 / 4408 / 4502） | 审计行 `close_reason`（`protocol_violation` / `idle_timeout` / `target_closed` …） | 子协议改为回显客户端（§5.2）；`Text` 帧违规 → 4400；空闲 30s×N → 4408 |
+| E | **拓扑 B 专属**：平台 ↔ 网关这一跳或网关那一跳失败（§9.3.3） | `kind()=4/5` + `rdcleanpathDetails()`（如 `代理 HTTP 401`）；HTTP 阶段失败则是 `POST /sessions` 503/400 或 WS 升级 502 | 平台日志：`RDP 需要 Devolutions Gateway（… 未配置）`（503）、`RDP 代理令牌签发失败（503）`、`Devolutions Gateway 建连失败（502）`；网关日志：`bad token: failed to verify token signature using main provisioner key`（G3：私钥不是网关 provisioner 那把） / `processing cleanpath PDU` | 平台侧：`DESKTOP_GATEWAY_URL` 是否指向网关 **HTTP 口 + `/jet/rdp`**、网关是否在跑、私钥是否与网关 `PROVISIONER_PRIVATE_KEY_B64` 同一把；网关侧：`dst_hst` 与目标 `host:port` 是否逐字一致、网关到目标 3389 是否通 |
+
+#### 9.3.3 C0 spike：Devolutions Gateway（`jet`）直连实机结论（2026-12-25，G1–G6）
+
+背景：§9.3.1 的 S1 不通过后，按本节「不通过怎么办」改挂 Gateway。C0 spike 的唯一目的是**在写任何业务代码之前**把「浏览器 → Gateway → 目标 3389」钉死到一套可复制的参数（入口 / 令牌 / 传输 / TLS / 渲染），C1/C2 只照此实现，不再猜。
+
+环境（全部实机）：Gateway 镜像 `docker.1ms.run/devolutions/devolutions-gateway:2027.1.0`（容器 `gw-spike`，HTTP/WS `7171` + TCP `8181`，配置目录 `/tmp/gw/config` ↔ 容器 `/tmp/devolutions-gateway`，`/jet/health` 200）；spike 页 `/tmp/gw-spike/index.html`（`<iron-remote-desktop>` + `@devolutions/iron-remote-desktop@0.12.1` + `-rdp@0.8.0`），由 Node 24 的 CDP 脚本 `/tmp/gw-spike/cdp.cjs` 在 `google-chrome --headless` 下驱动（**必须** `--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader`，否则无 GPU 时 canvas 恒黑）；目标 `192.168.0.97:3389`（xrdp）。
+
+> 证据文件（下文表格「证据」列的 `/tmp/gw/*`、`/tmp/gw-spike/*`）与容器 `gw-spike` / `gw-tls` 都是**临时产物**，宿主机重启 / 清 `/tmp` 后即失效（2026-12-25 收尾时 `gw-spike` / `gw-tls` 已 Exited(255)、`/tmp/gw*` 已不在，xrdp 仍在 `0.0.0.0:3389` 便于 C1/C2 复测）。需要复现证据时按本段「环境」重建即可；结论行本身不依赖这些文件存在。
+
+| # | 待验证事项 | 实机结论 | 证据 |
+|---|---|---|---|
+| G1 | Gateway 的 WS 入口 | **`ws(s)://<host>:7171/jet/rdp`**——`/jet/rdp` 在 **HTTP 监听口** 上（`8181` 是独立 TCP 监听，不能当 WS 用）。握手 **101**，**不需要** `Sec-WebSocket-Protocol`（客户端一个都不请求，网关也不下发） | `/tmp/gw/run5.txt`、`/tmp/gw/spike-8.json`（`REQ` 的 `Sec-WebSocket-*` 只有 `key` / `version` / `extensions`；`RESP 101`） |
+| G2 | 令牌怎么送 | **既不在 URL 也不在头里**：`withAuthToken(jwt)` 把 JWT 放进 **RDCleanPath PDU 的 `proxy_auth`**，随第一个 WS 二进制帧（`opcode=2`）进网关。网关在「解析 cleanpath PDU」阶段验签——失败日志是 `processing cleanpath PDU: authorization error: bad token: failed to verify token signature using main provisioner key`（**验签在 PDU 层，不在握手层**）；此时浏览器侧是 **101 之后**才 `connect-failed`：`received an RDCleanPath error: general error (code 1); HTTP 401 unauthorized` | `/tmp/gw/spike-6-summary.txt`、`/tmp/gw/gwlogs6.txt`、`/tmp/gw/spike-7-summary.txt` |
+| G3 | 令牌形态与签名密钥 | **RS256 JWT**：header `{alg:RS256, typ:JWT, cty:ASSOCIATION}`，payload `{iat, nbf, exp, jti, jet_ap:"rdp", jet_cm:"fwd", jet_aid:<uuid v4>, dst_hst:"host:port"}`，由网关的 **provisioner 私钥**（`provisioner.key`，RSA 2048）签发，`New-DGatewayToken` 默认 TTL 120s。**delegation 密钥（`DelegationPublicKeyFile`）不能验 ASSOCIATION 令牌**（`bad token: failed to verify token signature using main provisi[oner key]`）；**sub-provisioner 公钥（`SubProvisionerPublicKey={Id,Value:<base64 SPKI>,Format:"Spki",Encoding:"Base64"}`）在 2027.1.0 下也没放行**（配置已加载、网关 `alive and healthy`，仍只按 main provisioner key 验签）⇒ 平台要自己签票，就必须持 **provisioner 私钥** | `/tmp/gw/spike-6-summary.txt`、`/tmp/gw/subprov-test.txt`、`/tmp/gw/spike-7-summary.txt`、`/tmp/gw/module-funcs.txt`（`New-DGatewayToken` 默认读 `ProvisionerPrivateKeyFile`） |
+| G4 | TLS | `WEB_SCHEME=https` 时网关**自动生成自签证书**（`CN=<Hostname>`，1825 天）：`https://…:7171/jet/health` 用 `curl -k` 200、不加 `-k` 报 `self-signed certificate`；IronRDP 的 `withProxyAddress` 用 **`wss://…:7171/jet/rdp` 同样 101 + 出图**（`--ignore-certificate-errors`）。生产必须给真证书（`TLS_CERTIFICATE_B64` / `TLS_PRIVATE_KEY_B64`）或在反代终止 TLS | `/tmp/gw/tls-test.txt`、`/tmp/gw/spike-9-summary.txt`、`/tmp/gw/spike-9.png` |
+| G5 | 渲染 | `connect()` resolve **之后必须调 `ui.setVisibility(true)`**，否则 `<iron-remote-desktop>` 的 canvas 一直 `hidden`（元素被移出视口），截图是一片空白；调用后立刻出 xrdp 登录框与真实桌面。**这条是 C2 的必做项** | `/tmp/gw/spike-5.png`、`/tmp/gw/spike-9.png`（`phase = connected`，`Login to DESKTOP-40S0TG7` 对话框） |
+| G6 | 凭据 | `withUsername` / `withPassword` 走 RDP 的 ClientInfo：xrdp 登录框会**预填用户名**（`ops`），密码在 xrdp 会话选择框里再填（xrdp 自身行为，与 Gateway 无关）；`security_layer=negotiate` 下可用（本次未单独测 NLA） | `/tmp/gw/spike-9.png` |
+
+**由此确定的 C1/C2 参数集**：
+
+- 拓扑（下称「拓扑 B」）：**浏览器 →（平台 `session_ws`，一次性票据鉴权）→ 平台（WS 客户端 `tokio-tungstenite`）→ Gateway `/jet/rdp` → 目标 3389**。平台仍是唯一对外入口；审计、并发配额、`DESKTOP_ALLOWED_CIDRS` 准入、`DELETE` 强制关闭、字节计数全部不变（中继只是把「WS ↔ TCP」换成了「WS ↔ WS」，字节透明语义不变）。
+- 平台新增环境变量：`DESKTOP_GATEWAY_URL`（`ws://<gateway>:7171/jet/rdp`，平台 → 网关这跳内网明文即可，对外那跳由平台自己的 TLS 承担）、`DESKTOP_GATEWAY_PROVISIONER_KEY`（PEM 内容或文件路径，与网关 `PROVISIONER_PRIVATE_KEY_B64` 是同一把私钥）、`DESKTOP_GATEWAY_TOKEN_TTL_SECS`（默认 60）。
+- 网关侧固定 provisioner 密钥对（别让它每次启动 `-Force` 重新生成，否则平台签的票立刻失效）：`PROVISIONER_PUBLIC_KEY_B64` + `PROVISIONER_PRIVATE_KEY_B64`（`entrypoint.ps1` 第 126–152 行），平台只拿私钥。
+- 浏览器侧：`withProxyAddress(平台 session WS 地址)` + `withAuthToken(rdp_auth_token)` + `withDestination(host:port)`；`connect()` 之后 `ui.setVisibility(true)`（G5）。
+- RDP 在 Gateway 未配置时，「打开会话」直接 503（不假装能连）。
 
 ---
 
@@ -683,6 +712,9 @@ S6 结论：票据单次消费=是/否｜DELETE 到 WS 关闭=__ms
 | `DESKTOP_MAX_SESSIONS_PER_USER` | `2` | 单用户并发会话上限 |
 | `DESKTOP_IDLE_TIMEOUT_SECS` | `900` | 空闲超时（按「最后一次 WS 帧」计） |
 | `DESKTOP_CONNECT_TIMEOUT_SECS` | `10` | 建连超时 |
+| `DESKTOP_GATEWAY_URL` | 空（= 未配置） | **RDP 拓扑 B**（§9.3.3）：Devolutions Gateway 入口 `ws://<host>:7171/jet/rdp`。`http://` 自动按 `ws://` 处理；`wss://` 当前不支持（平台 → 网关走内网明文 / 反代，对外那跳的 TLS 由平台承担）。**未配置 ⇒ RDP 开会话 503**（VNC 不受影响） |
+| `DESKTOP_GATEWAY_PROVISIONER_KEY` | 空（= 未配置） | 网关 provisioner 私钥（与网关 `PROVISIONER_PRIVATE_KEY_B64` 同一把，PEM，PKCS#1 / PKCS#8 均可）：以 `-----` 开头按**内联 PEM**解析（换行可写成字面 `\n`），否则按**文件路径**读。读不到 / 解析不了 ⇒ 按未配置处理（RDP 503）。**值绝不进日志** |
+| `DESKTOP_GATEWAY_TOKEN_TTL_SECS` | `60` | RDP 关联令牌（RS256 ASSOCIATION JWT）有效期，秒；网关自身 `New-DGatewayToken` 默认 120 |
 
 ### 10.5 已知未覆盖（本期明确不承诺）
 
@@ -703,7 +735,7 @@ S6 结论：票据单次消费=是/否｜DELETE 到 WS 关闭=__ms
 
 | 步 | 产出（落盘位置） | 验证命令 | 结果 |
 |---|---|---|---|
-| S0 spike | `crates/ws-spike/`（WS↔TCP 字节桥 + `/spike/probe` 探活 + 一次性票据 + 页面自报日志）；`script/spike/{vnc.html,rdp.html,README.md,task.cmd,svc.cmd,tsc.cmd}` | `cargo test -p ws-spike` | ✅ 3/3 通过 |
+| S0 spike | `crates/ws-spike/`（WS↔TCP 字节桥 + `/spike/probe` 探活 + 一次性票据 + 页面自报日志）；`script/spike/{vnc.html,rdp.html,README.md,task.cmd,svc.cmd,tsc.cmd}`（**2026-12-26 已删除**，见 §11.6） | `cargo test -p ws-spike` | ✅ 3/3 通过 |
 | S1 数据层 | `terminal_module_migration.sql`（两表，挂现有迁移）；`models.rs`（`OpsDesktopTarget` / `OpsDesktopSession`） | `cargo check -p database` | ✅ EXIT=0 |
 | S2 契约 crate | `crates/remote-desktop/`（`DesktopProtocol` / `HostAllowlist` / `connect` / `probe` / `RelayLimits`，零第三方协议依赖） | `cargo test -p remote-desktop` | ✅ 14/14 通过 |
 | S3 service | `crates/service/src/desktop_service.rs`（CRUD + 探活 + 配额 + 会话 hub + 审计 + `open_stream`） | 随 S4 一并 check | ✅ 编译通过 |
@@ -726,6 +758,8 @@ S6 结论：票据单次消费=是/否｜DELETE 到 WS 关闭=__ms
 | L4 | **`crates/ws-spike` 仍在工作区里** | 它是 `crates/*` 通配成员，会参与全量构建（目前无害，编译已验证） | spike 结论落档后删除：`Remove-Item -Recurse -Force apps\backend\src-tauri\crates\ws-spike, script\spike`（无需改根 `Cargo.toml`） |
 
 > **2026-12-25 状态更新**：**L1 已关闭**（`cargo test -p service --lib desktop` 9 passed、`cargo test -p api --lib desktop` 7 passed）；**L2 已有结论**——S1 **不通过**（RDP 需 Gateway）、S2/S4/S6 通过、S3 未验证（见 §9.3.1，浏览器段验证的是**平台中继**而非 `ws-spike`）；**L3 已接线**（`DesktopViewer` 的 `rdp` 分支渲染 `RdpViewer`，IronRDP WASM 真实调用；唯因 S1，必然报「需 Devolutions Gateway」）；**L4 未处理**（`crates/ws-spike` 仍在）。
+>
+> **2026-12-26 状态更新**：L1 / L2 / L3 / L4 **全部关闭**——RDP 按拓扑 B 接入 Devolutions Gateway 后浏览器端真实出图（§11.6）；`crates/ws-spike/` 与 `script/spike/` 已删除（根 `Cargo.toml` 用 `crates/*` 通配，无需改动）；升级前失败（502）不再留下 `active` 僵尸行与配额泄漏（新增 `fail_before_upgrade`，§11.6）。
 
 ### 11.3 未纳入本期、按原计划后置
 
@@ -742,7 +776,9 @@ S6 结论：票据单次消费=是/否｜DELETE 到 WS 关闭=__ms
 2. RDP 要放量必须额外满足：S1 通过（或已接 Gateway）且 S3（xrdp `security_layer` 组合）有明确可用配置。
 3. 目标机侧必须已完成《远程桌面目标机（xrdp+TigerVNC）安装与安全配置清单》§6 的双层收口，否则**禁止上线**（等于把 3389/590x 暴露到公网）。
 
-> **2026-12-25 复核**：第 1 条已满足（L1 单测全绿 + VNC 端到端通过，见 §11.5）；第 2 条**未满足**（S1 不通过，RDP 只能等 Gateway 接入，见 §9.3.1）。
+> **2026-12-25 复核**：第 1 条已满足（L1 单测全绿 + VNC 端到端通过，见 §11.5）；第 2 条**未满足**（S1 不通过，RDP 只能等 Gateway 接入，见 §9.3.1）——同日 C0 spike 已在真实 Devolutions Gateway 上跑通「浏览器 → Gateway → xrdp 3389」并出图（参数集见 §9.3.3），第 2 条由此转为「等 C1/C2 接线」（S3 的 `tls` / `negotiate` 组合仍只补了 `negotiate` 一条，见 §9.3.1 S3）。
+>
+> **2026-12-25 C1/C2 落地**：RDP 已按**拓扑 B** 接线（浏览器 → 平台 `session_ws` → 平台 WS 客户端 → Gateway `/jet/rdp` → 目标 3389）：`service/src/desktop_gateway.rs` 签 RS256 ASSOCIATION 令牌（`dst_hst` 绑定目标）、`api/src/desktop_gateway.rs` 连网关、`api/src/desktop_relay.rs::pump_ws` 做 WS↔WS 双向泵、`desktop_routes` 下发 `rdp_auth_token`（未配置 503 / 网关建连失败 502）；前端 `RdpViewer` 在 `connect()` 后调 `setVisibility(true)`（§9.3.3 G5）。第 2 条从「等接线」变为「**按 §10.4 配好网关三项环境变量**」（未配置时 RDP 开会话直接 503，VNC 不受影响；S3 的 `xrdp` `security_layer` 组合仍只有 `negotiate` 有实机结论）。
 
 ### 11.5 2026-12-25 实机端到端验证（VNC 通过 / RDP 阻塞）
 
@@ -791,6 +827,40 @@ S6 结论：票据单次消费=是/否｜DELETE 到 WS 关闭=__ms
 
 **本次自动化回归**：`cargo test -p remote-desktop` **14 passed**、`cargo test -p service --lib desktop` **9 passed**、`cargo test -p api --lib desktop` **7 passed**（`desktop_ticket` 4 条：单次消费 / 绑定字段 / TTL 覆盖 / 未知票据 + `desktop_routes` 3 条）、`cargo test -p apidoc` **8 passed**、`pnpm --filter web exec tsc --noEmit` **0 错误**。
 
+### 11.6 2026-12-26 复验：RDP 拓扑 B 全链路打通（浏览器出图）+ 升级前失败收尾修复
+
+**运行环境**：`next dev -p 1480`（同上）+ `target/debug/assets-server`（`0.0.0.0:3001`）+ 本机 Docker 里的 Devolutions Gateway（`2027.1.0`，镜像入口 `ws://127.0.0.1:7171/jet/rdp`，provisioner 私钥由容器环境注入、平台侧用**同一把私钥**的 PEM 文件）；`.env.toml` 的 `[desktop]` 三项齐全（`gateway_url` / `gateway_provisioner_key` / `gateway_token_ttl_secs`）；目标 `rdp-self-97` = `192.168.0.97:3389`（本机 `xrdp`）；浏览器 `/usr/bin/google-chrome --headless` 由 Playwright 驱动（`node tmp-rdp-e2e.cjs`，临时脚本，验完即删）。
+
+**浏览器端跑通的链路**（证据在 `/tmp/br4.log`、`/tmp/rdp_browser.png`，审计在 `single.ops_desktop_session`）：
+
+| 步 | 观察到的证据 |
+|---|---|
+| 登录 | `POST /api/auth/login` 200；`/ops/desktop` 列出 `rdp-self-97` |
+| 打开 | 凭证弹窗填 `xrdpuser` 后点「连接」→ `POST /api/ops/desktop/sessions` 200，审计行 `395242289452027904`（`rdp`，`started_at 15:51:45`） |
+| 中继 | 浏览器侧 WS `ws://localhost:3001/api/ops/desktop/sessions/395242289452027904/ws` 升级成功；网关日志 `GET /jet/rdp` **101** + `fwd{session_id="cc4cc5d0-…" target="tcp://192.168.0.97:3389"} RDP-TLS forwarding (RDCleanPath)`（即令牌是在 RDCleanPath PDU 层才被验的，与 §9.3.3 一致） |
+| 握手 | IronRDP 控制台依次 `Begin connection procedure` → `Server confirmed connection selected_protocol=SecurityProtocol(SSL) flags=ResponseFlags(EXTENDED_CLIENT_DATA_SUPPORTED)` → `Client licensing completed` → `ironrdp_async::connector: Connected with success` → `ironrdp_web::session: Connected!` → `Start RDP session` |
+| 画面 | 状态徽标 `CONNECTED`；`<iron-remote-desktop>` 的 `canvas` 从 800×600 变 **1280×800**；截图显示 xrdp 登录框 `Login to DESKTOP-40S0TG7`（`Session: Xorg`，`username` 已由 `withUsername` 预填 `xrdpuser`，光标在 `password` 框）——**不是黑屏，是真实远端画面** |
+| 断开 | 点「断开」→ `DELETE /api/ops/desktop/sessions/395242289452027904` 200 → 徽标回 `idle`、`<iron-remote-desktop>` 摘除；审计行 `closed / forced / bytes_in=2514 / bytes_out=51387`；服务端 `api::desktop_relay: 远程桌面中继结束（RDP 经 Devolutions Gateway） reason="forced" bytes_in=2514 bytes_out=51387`；网关 `devolutions_gateway::proxy: Forwarding ended` |
+
+> 结论：§11.5 的「RDP 阻塞」在接上拓扑 B 之后**已解除**——浏览器 → 平台 `session_ws` → 平台 WS 客户端 → Gateway `/jet/rdp` → 目标 3389 全线贯通且**真实出图**；`0.8.0` 版 `iron-remote-desktop-rdp` 走的就是 RDCleanPath + WS，平台侧只需要把 `rdp_auth_token` 作为 `proxy_auth` 送进去（§9.3.3 G2）。
+
+**接口级断言（Node 24 全局 `WebSocket` / `fetch`，`.env.toml` 与网关同机；日志 `/tmp/down2.txt`、`/tmp/down3.txt`，审计在 `single.ops_desktop_session`）**：
+
+| 断言 | 结果 | 审计/日志落点 |
+|---|---|---|
+| 正常路径 | `POST /sessions` 200 带 `rdp_auth_token`（RS256 ASSOCIATION JWT，`jet_ap=rdp`，`dst_hst=192.168.0.97:3389`）→ WS **101** → 转发 8 B → `DELETE` 200 → 客户端收 **1000** | 行 `395237492468486144`：`closed / forced / bytes_in=8` |
+| 网关停掉（502） | WS 升级被拒（客户端 1006，**31 / 44 ms**），HTTP **502**，响应文案「连接 Devolutions Gateway 失败：网关未启动 / 端口不可达 / 地址不是 /jet/rdp 入口」 | 行 `395243054019121152` / `395243054119784448`：`failed / close_reason=error`，`ended_at` 已写，目标 `last_error` 同步更新；服务端 `api::desktop_gateway: 连接 Devolutions Gateway 失败（502） error=IO error: Connection refused` + `api::desktop_routes: 远程桌面 WS 被拒绝：Devolutions Gateway 建连失败（502） session_id=… protocol=rdp` |
+| 502 后配额释放 | 连开 3 次（3× RDP + 3× VNC）全被 502 收尾，**第 3 次不再出现** `400 当前已有 2 个远程桌面会话，已达上限 2` | 6 行全部 `failed / error`（`395237119343202304`…`395237136778924032`） |
+| 未配置网关 | 把 `[desktop]` 三项重新注释掉并重启后端后，RDP 开会话 **3 次全部 503**（`RDP 需要 Devolutions Gateway（DESKTOP_GATEWAY_URL / DESKTOP_GATEWAY_PROVISIONER_KEY 未配置）`），且不会留下 `opening` 行（连开 3 次都是 503，不是第 3 次 400） | 单测 `desktop_gateway::tests` + `desktop_service` 覆盖；实现见 `open_session()` 的 `is_configured()` 前置判断 |
+
+**本次修复（升级前失败后置资源未回收）**：
+
+- 问题：`attach_session()` 在向上游建连**之前**就把 hub 条目置 `attached=true`、把审计行写成 `active`；若随后连网关失败（502）直接返回，条目会永久留在 hub 里占配额（`reap_stale_sessions()` 只回收「未 attach 的 `opening`」，已 attach 的不碰），审计行停在 `active` 永不收尾。实机抓到过：网关停掉那次 502 在库里留下 `rdp / active / bytes 0 / ended_at NULL` 的僵尸行，且第 3 次开会话开始 400。
+- 改法：`crates/service/src/desktop_service.rs` 新增 `fail_before_upgrade(session_id, error)`（`REASON_UPSTREAM_FAILED = "error"`）——先按开会话时快照下来的租户 schema 写目标 `last_error`（与 `open_stream` 同口径，WS 路由里线程本地 schema 不可靠，故用 `database::with_schema`），再 `finish_session(session_id, "error", Some(error))`（摘条目 + `state=failed` / `close_reason=error`）；`crates/api/src/desktop_routes.rs::session_ws` 把 `attach_session(...)?` 改成 `match`，在返回 502 之前先调用它。
+- 回归：`cargo test -p service --lib desktop` **14 passed**、`cargo test -p api --lib desktop` **14 passed**（含 `fail_before_upgrade` 相关断言，文案与 `last_error` 写法均在测试里锁定）。
+
+**清理（同批完成）**：删除 spike 产物 `crates/ws-spike/` 与 `script/spike/`（§11.2 L4 关闭；根 `Cargo.toml` 用 `crates/*` 通配，无需改）。`.env.toml` 的 `[desktop]` 三项**默认注释**（不随仓库提交私钥/网关地址，见 §10.4）。自验机审计表里 4 行没人收尾的旧行已人工收尾：1 行是修复前 502 留下的 `active`（写 `close_reason=error`），3 行是进程重启/主机重启留下的（写 `close_reason=server_restart`，与 §11.5 偏差表「进程重启遗留孤儿行」同一处置口径）；当前 `single.ops_desktop_session` 里 `ended_at IS NULL` 的行数为 **0**。
+
 ---
 
 ## 12. 变更记录
@@ -802,3 +872,5 @@ S6 结论：票据单次消费=是/否｜DELETE 到 WS 关闭=__ms
 | 2026-12-25 | 实机端到端验证（VNC 通过 / RDP 阻塞）+ 陈旧会话回收 | 新增 §9.3.1（S1 不通过 → 走 Gateway 分支；S2/S4/S6 通过；S3 未验证）与 §11.5（证据链 + 偏差表）；`desktop_service.rs` 补 `stale_after` / `is_stale_opening` / `reap_stale_sessions` / `spawn_idle_reaper`（30s 轮询、`2×票据TTL 且 ≥120s`、未 attach 的 `opening` 摘条目并写 `ticket_expired`），`api/src/lib.rs` 启动任务，`open_session()` 入口先回收；`service` desktop 单测 7 → 9 条；回归：`remote-desktop` 14 / `service --lib desktop` 9 / `api --lib desktop` 7 / `apidoc` 8 / `tsc --noEmit` 0 |
 | 2026-12-25 | RDP 报错文案修复（`[object Object]`）+ 提示不再被吞 | 新增 §6.5「IronError 翻译口径」；新增 `apps/web/src/components/Ops/ironError.ts`（`IRON_ERROR_KIND` / `describeIronError` / `ironErrorSnapshot`，按 `index.d.ts` 真实形状取 `kind()` / `backtrace()` / `rdcleanpathDetails()`，任何 thrown 值都不产出 `[object Object]`）与 `apps/web/src/tests/components/ops/ironError.test.ts`（14 条）；`RdpViewer.tsx` 改引新模块、`hint` 改为与 `error` 同时可见、`session.run()` 的 rejection 落盘为错误态、`console.warn` 只记 `destination` / 去 ticket 的中继地址 / 错误快照；文档：§11.2 的 L3 状态改为「已接线」、§11.5 偏差表补两行；回归：`jest ironError` 14 passed / `tsc --noEmit` 0 / `eslint` 0 error（2 条改动前既有 warning） |
 | 2026-12-25 | P0 加固：票据脱敏 + 拒绝日志 + 子协议回显 | `ironError.ts` 新增 `redactSecrets()`（在 `readBacktrace` / `extractRawText` 两个唯一读出点统一脱敏，顺序固定「先脱敏 → 再截断」）与 `describeIronError(err, { relayUrl })` 的中继地址折叠；`RdpViewer.tsx` 两处调用传 `relayUrl`；`ironError.test.ts` 14 → 25 条（脱敏 7 + 折叠 3 + snapshot 脱敏 1）。`api/src/desktop_routes.rs`：`session_ws` 三个拒绝点各一条 `warn!`（票据值不进日志）、新增 `select_subprotocol()`（优先 `binary`，否则回显客户端请求的第一个，否则不下发）替换 `ws.protocols(["binary"])`，单测 +3。文档：§5.2 子协议实现口径、§6.5 补两条（脱敏强制 / 拒绝原因落日志）、新增 **§9.3.2 失败面排查表（A–D 四种落点）**、§9.3.1 S2 措辞同步；回归：`jest` 26 套全绿 / `tsc --noEmit` 0 / `eslint` 0 error（2 条既有 warning）/ `cargo test -p api --lib desktop` |
+| 2026-12-25 | C0 spike 结论：Devolutions Gateway 直连参数集（G1–G6） | 新增 **§9.3.3**（入口 `ws(s)://…:7171/jet/rdp`、JWT 走 RDCleanPath PDU 的 `proxy_auth`、RS256 ASSOCIATION 令牌由 provisioner 私钥签发、delegation / sub-provisioner 均不可用、`wss` 自签可用、`connect()` 后必须 `setVisibility(true)`）与 §9.3.1 的后继指引；确定 C1/C2 采用「拓扑 B」与三个新环境变量（`DESKTOP_GATEWAY_URL` / `_PROVISIONER_KEY` / `_TOKEN_TTL_SECS`）；同步 §9.3.1 S1/S3 与 §11.4 的状态口径（`RdpViewer` 已接线 WASM；S3 只补 `negotiate` 一条），《远程桌面目标机（xrdp+TigerVNC）安装与安全配置清单.md》§4.1 `security_layer` 注释与 §12 变更记录同步。仅文档，无业务代码变更 |
+| 2026-12-26 | RDP 拓扑 B 全链路复验 + 升级前失败收尾修复（`fail_before_upgrade`） | 新增 **§11.6**（浏览器出图证据链：IronRDP `Connected with success` / `CONNECTED` / canvas 1280×800 / xrdp 登录框截图 / `closed·forced·bytes_in=2514·bytes_out=51387`；接口级：正常路径 `bytes_in=8`、网关停掉 502、502 后配额释放、未配置 503）。代码：`crates/service/src/desktop_service.rs` 新增 `fail_before_upgrade()` 与 `REASON_UPSTREAM_FAILED = "error"`（写目标 `last_error` + `finish_session` 摘 hub 条目、审计行 `failed/error`），`crates/api/src/desktop_routes.rs::session_ws` 改为 `match` 并在 502 前调用（此前 `attach_session` 后直接 `?` 返回，留下 `active` 僵尸行并永久占并发配额）。清理：删除 `crates/ws-spike/`、`script/spike/`（L4 关闭）。回归：`cargo test -p service --lib desktop` 14 passed / `cargo test -p api --lib desktop` 14 passed |

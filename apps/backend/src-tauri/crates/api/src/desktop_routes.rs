@@ -65,6 +65,13 @@ pub struct OpenDesktopSessionResponse {
     /// VNC 密码（仅当平台代管凭证时返回；只回给会话发起人）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vnc_password: Option<String>,
+    /// RDP 代理令牌（仅 RDP 返回，§9.3.3 G2/G3）：前端 `withAuthToken()` 把它放进
+    /// RDCleanPath PDU 的 `proxy_auth`，网关解析 PDU 时才验签。
+    ///
+    /// 与 `ticket` 是两张不同的票：`ticket` 给平台自己的 `session_ws`（一次性消费），
+    /// 这张给 Devolutions Gateway（RS256 ASSOCIATION JWT，绑定 `dst_hst`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rdp_auth_token: Option<String>,
 }
 
 /// 会话列表查询参数
@@ -94,6 +101,10 @@ fn map_service_error(err: String) -> ApiError {
         ApiError::not_found(err)
     } else if err.contains("未启用") {
         // 功能开关关闭：语义上是「暂时不可用」，不是参数错误
+        ApiError::new(503, err)
+    } else if err.contains("未配置") {
+        // RDP 缺 Devolutions Gateway 配置（`desktop_gateway::UNCONFIGURED`）：
+        // 同样是「暂时不可用」，不是参数错误（§9.3.3 / §9.3.2 E）
         ApiError::new(503, err)
     } else {
         ApiError::bad_request(err)
@@ -289,7 +300,7 @@ pub async fn list_sessions(
         (status = 200, description = "会话与一次性票据", body = ApiResponse<OpenDesktopSessionResponse>),
         (status = 400, description = "目标不可达 / 超出并发上限 / 被准入规则拒绝", body = ApiError),
         (status = 404, description = "目标不存在", body = ApiError),
-        (status = 503, description = "远程桌面功能未启用", body = ApiError),
+        (status = 503, description = "远程桌面功能未启用 / RDP 未配置 Devolutions Gateway", body = ApiError),
     )
 )]
 pub async fn open_session(
@@ -303,6 +314,26 @@ pub async fn open_session(
         .await
         .map_err(map_service_error)?;
     let session_id = opened.session_id.parse::<i64>().unwrap_or_default();
+    // RDP 拓扑 B（§9.3.3 G3）：平台签一张 RS256 关联令牌给网关。`dst_hst` 必须与前端
+    // `withDestination()` 的 `host:port` 逐字一致（网关按它连目标）。
+    let rdp_auth_token = if opened.protocol == "rdp" {
+        let dst_hst = format!("{}:{}", opened.host, opened.port);
+        match service::desktop_gateway::mint_association_token(&dst_hst) {
+            Ok((token, ttl_secs)) => {
+                // **绝不记令牌值**，只记目标与有效期
+                debug!(session_id, ttl_secs, dst_hst = %dst_hst, "RDP 代理令牌已签发");
+                Some(token)
+            }
+            Err(err) => {
+                warn!(session_id, error = %err, "RDP 代理令牌签发失败（503）");
+                // 会话行与 hub 条目已建：收尾掉，别让它白占并发配额（配额按 hub 条目数算）
+                desktop_service::finish_session(session_id, "error", Some(err.clone())).await;
+                return Err(ApiError::new(503, err));
+            }
+        }
+    } else {
+        None
+    };
     let (ticket, expires_in) = state.tickets.issue(
         ctx.user_id,
         session_id,
@@ -326,6 +357,7 @@ pub async fn open_session(
         host: opened.host,
         port: opened.port,
         vnc_password: opened.vnc_password,
+        rdp_auth_token,
     })))
 }
 
@@ -375,6 +407,14 @@ fn select_subprotocol<'a>(requested: impl IntoIterator<Item = &'a HeaderValue>) 
     first
 }
 
+/// WS 中继的上游（按协议二选一，§9.3.3）
+enum Upstream {
+    /// VNC：目标机 TCP（裸字节泵 `pump`）
+    Tcp(tokio::net::TcpStream),
+    /// RDP（拓扑 B）：Devolutions Gateway 的 `/jet/rdp` WS（`pump_ws`）
+    Gateway(super::desktop_gateway::GatewayStream),
+}
+
 /// 远程桌面中继通道（票据鉴权，不经过 auth 中间件）
 #[utoipa::path(
     get,
@@ -418,18 +458,43 @@ pub async fn session_ws(
         warn!(session_id, error = %err, "远程桌面 WS 被拒绝：会话挂载失败（409 / 404）");
         map_service_error(err)
     })?;
-    // 建连放在升级之前：目标连不上时可以直接返回 502，而不是先切协议再断
-    let stream = desktop_service::open_stream(session_id)
-        .await
-        .map_err(|err| {
-            warn!(
-                session_id,
-                protocol = %claim.protocol,
-                error = %err,
-                "远程桌面 WS 被拒绝：目标建连失败（502）"
-            );
-            ApiError::new(502, err)
-        })?;
+    // 建连放在升级之前：上游连不上时可以直接返回 502，而不是先切协议再断。
+    //
+    // 两条上游（§9.3.3）：
+    // - vnc：目标机 TCP（`open_stream`，准入在这里再过一遍）；
+    // - rdp：Devolutions Gateway 的 `/jet/rdp`（平台 → 网关；由网关去连目标 3389，
+    //   平台的准入已在 `open_session` 跑过一遍）。
+    let upstream = if claim.protocol == "rdp" {
+        match super::desktop_gateway::connect().await {
+            Ok(stream) => Upstream::Gateway(stream),
+            Err(err) => {
+                warn!(
+                    session_id,
+                    protocol = %claim.protocol,
+                    error = %err,
+                    "远程桌面 WS 被拒绝：Devolutions Gateway 建连失败（502）"
+                );
+                // 502 之前必须把会话收尾：`attach_session` 已把条目挂上 hub（attached=true），
+                // 不收尾就永久占并发配额 + 审计行停在 active（§9.3.2 E）
+                desktop_service::fail_before_upgrade(session_id, err.clone()).await;
+                return Err(ApiError::new(502, err));
+            }
+        }
+    } else {
+        match desktop_service::open_stream(session_id).await {
+            Ok(stream) => Upstream::Tcp(stream),
+            Err(err) => {
+                warn!(
+                    session_id,
+                    protocol = %claim.protocol,
+                    error = %err,
+                    "远程桌面 WS 被拒绝：目标建连失败（502）"
+                );
+                desktop_service::fail_before_upgrade(session_id, err.clone()).await;
+                return Err(ApiError::new(502, err));
+            }
+        }
+    };
     debug!(session_id, protocol = %claim.protocol, "远程桌面中继开始");
     // 子协议：优先回显 `binary`（noVNC 拿 ArrayBuffer 帧依赖它），否则回显客户端请求的第一个，
     // 见 `select_subprotocol` 的说明。旧写法 `ws.protocols(["binary"])` 对不请求 binary 的
@@ -443,22 +508,37 @@ pub async fn session_ws(
         ws.set_selected_protocol(proto);
     }
     Ok(ws.on_upgrade(move |socket| async move {
-        let reason = super::desktop_relay::pump(
-            socket,
-            stream,
-            handle.limits,
-            handle.bytes_in,
-            handle.bytes_out,
-            handle.cancel,
-        )
-        .await;
+        let reason = match upstream {
+            Upstream::Tcp(stream) => {
+                super::desktop_relay::pump(
+                    socket,
+                    stream,
+                    handle.limits,
+                    handle.bytes_in,
+                    handle.bytes_out,
+                    handle.cancel,
+                )
+                .await
+            }
+            Upstream::Gateway(stream) => {
+                super::desktop_relay::pump_ws(
+                    socket,
+                    stream,
+                    handle.limits,
+                    handle.bytes_in,
+                    handle.bytes_out,
+                    handle.cancel,
+                )
+                .await
+            }
+        };
         desktop_service::finish_session(session_id, reason, None).await;
     }))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DesktopWsQuery, parse_id, select_subprotocol};
+    use super::{DesktopWsQuery, map_service_error, parse_id, select_subprotocol};
     use axum::http::HeaderValue;
 
     #[test]
@@ -498,5 +578,22 @@ mod tests {
     #[test]
     fn subprotocol_none_when_client_requests_nothing() {
         assert!(select_subprotocol(std::iter::empty::<&HeaderValue>()).is_none());
+    }
+
+    #[test]
+    fn gateway_unconfigured_maps_to_503() {
+        // 契约：`map_service_error` 按「含『未配置』」映射 503，所以 service 那边的
+        // `UNCONFIGURED` 文案必须保留这两个字（改文案要两边一起改）
+        let err = map_service_error(service::desktop_gateway::UNCONFIGURED.to_string());
+        assert_eq!(err.code, 503);
+        assert!(err.message.contains("Devolutions Gateway"));
+    }
+
+    #[test]
+    fn disabled_feature_and_missing_target_keep_their_codes() {
+        // VNC 侧两条既有映射不受 RDP 网关分支影响
+        assert_eq!(map_service_error("远程桌面功能未启用（OPS_DESKTOP_ENABLED=false）".into()).code, 503);
+        assert_eq!(map_service_error("目标不存在".into()).code, 404);
+        assert_eq!(map_service_error("目标「x」已停用".into()).code, 400);
     }
 }
