@@ -4,9 +4,11 @@
 
 use service;
 use service::process_service::{
-    AssetPurchaseInput, AssetPurchaseUpdateInput, AssetReceiveInput, AssetReceiveUpdateInput,
-    AssetRepairInput, AssetRepairUpdateInput, AssetReturnInput, AssetReturnUpdateInput,
-    AssetScrapInput, AssetScrapUpdateInput, AssetTransferInput, AssetTransferUpdateInput,
+    AssetPurchaseInput, AssetPurchaseUpdateInput, AssetPurchaseView, AssetReceiveInput,
+    AssetReceiveUpdateInput, AssetReceiveView, AssetRepairInput, AssetRepairUpdateInput,
+    AssetRepairView, AssetReturnInput, AssetReturnUpdateInput, AssetReturnView, AssetScrapInput,
+    AssetScrapUpdateInput, AssetScrapView, AssetTransferInput, AssetTransferUpdateInput,
+    AssetTransferView,
 };
 
 use database::models::{
@@ -16,7 +18,7 @@ use database::models::{
 // ======================== 领用管理 ========================
 
 #[tauri::command]
-pub async fn get_receives() -> Result<Vec<AssetReceive>, String> {
+pub async fn get_receives() -> Result<Vec<AssetReceiveView>, String> {
     service::process_service::get_receives().await
 }
 
@@ -43,7 +45,7 @@ pub async fn delete_receive(id: String) -> Result<(), String> {
 // ======================== 归还管理 ========================
 
 #[tauri::command]
-pub async fn get_returns() -> Result<Vec<AssetReturn>, String> {
+pub async fn get_returns() -> Result<Vec<AssetReturnView>, String> {
     service::process_service::get_returns().await
 }
 
@@ -70,7 +72,7 @@ pub async fn delete_return(id: String) -> Result<(), String> {
 // ======================== 调拨管理 ========================
 
 #[tauri::command]
-pub async fn get_transfers() -> Result<Vec<AssetTransfer>, String> {
+pub async fn get_transfers() -> Result<Vec<AssetTransferView>, String> {
     service::process_service::get_transfers().await
 }
 
@@ -97,7 +99,7 @@ pub async fn delete_transfer(id: String) -> Result<(), String> {
 // ======================== 维修管理 ========================
 
 #[tauri::command]
-pub async fn get_repairs() -> Result<Vec<AssetRepair>, String> {
+pub async fn get_repairs() -> Result<Vec<AssetRepairView>, String> {
     service::process_service::get_repairs().await
 }
 
@@ -124,7 +126,7 @@ pub async fn delete_repair(id: String) -> Result<(), String> {
 // ======================== 报废管理 ========================
 
 #[tauri::command]
-pub async fn get_scraps() -> Result<Vec<AssetScrap>, String> {
+pub async fn get_scraps() -> Result<Vec<AssetScrapView>, String> {
     service::process_service::get_scraps().await
 }
 
@@ -148,7 +150,7 @@ pub async fn delete_scrap(id: String) -> Result<(), String> {
 // ======================== 采购管理 ========================
 
 #[tauri::command]
-pub async fn get_purchases() -> Result<Vec<AssetPurchase>, String> {
+pub async fn get_purchases() -> Result<Vec<AssetPurchaseView>, String> {
     service::process_service::get_purchases().await
 }
 

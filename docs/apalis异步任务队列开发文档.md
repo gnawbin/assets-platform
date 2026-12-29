@@ -22,7 +22,7 @@
 
 | 场景 | 典型耗时 | 现状代码 | 现状问题 |
 |---|---|---|---|
-| 视频解析（抽帧 → ASR → OCR → 汇总） | 1~20 分钟 | 音视频解析尚未实现（Python 侧车已移除）：前端选文件即拦截，后端返回明确错误 | 一旦实现，`ffmpeg` + ASR 必然分钟级，不能留在请求内 |
+| 视频解析（抽帧 → ASR → OCR → 汇总） | 1~20 分钟 | 音视频已在 `crates/parser` 实现（ffmpeg 抽帧 + SenseVoice 转写）；缺 ffmpeg / 模型时返回「解析环境不可用」（按不可重试处理） | `ffmpeg` + ASR 必然分钟级，不能留在请求内 |
 | 聊天附件解析（图片/文档） | 十秒~分钟级 | `service/src/conversation_service.rs:311-341`，请求内「下载 S3 → `parser::parse_file` 进程内解析 → 帧转 data URL」 | 一条消息最坏占用一个连接数分钟，且无法重试 |
 | 大文档解析 + 分块向量化 | 秒~分钟级 | `service/src/rag_service.rs:159` `chunk_and_vectorize` 在写入路径内串行 | 用户保存即阻塞；中途失败留下半截分片 |
 | 后台清理（OAuth / 会话 / 审计） | 秒级但需定时 | `api/src/lib.rs:944` `tokio::spawn` + `sleep`；网关侧靠 advisory lock 选主 | 重启丢任务、无重试、无进度、无重放 |
@@ -660,7 +660,8 @@ tokio::spawn(async move {
 | 场景 | 做法 | 原因 |
 |---|---|---|
 | PDF / Office 解析 | 复用 `parser::parse_file`（内部已 `spawn_blocking`） | 不要在 async 上下文里直接做 CPU 密集解析 |
-| 音视频抽帧 / ASR / OCR | ⏳ 当前未实现（Python 侧车已移除）；接入时在 `crates/parser` 内实现并复用本队列 | 模型 OOM 不应拖垮请求链路 |
+| 音视频抽帧 / ASR / OCR | 已在 `crates/parser` 进程内实现（`feature = "media"` 抽帧 / `feature = "asr"` SenseVoice 转写），复用本队列的 `parse-video`；画面帧 OCR 仍待 Phase 2 | 模型 OOM 不应拖垮请求链路 |
+| 视频关键帧 VLM 描述 | worker 解析后调用 `service::frame_describer`（复用 `LLMRouter` 的 vision 模型），结果追加进 `raw_text` 再分块/回填；`TASK_QUEUE_VLM_DESCRIBE=0` 可关、`TASK_QUEUE_VLM_MAX_FRAMES` 控帧数（默认 8） | 画面语义入库；未配置 vision 模型时自动跳过不阻断任务 |
 | ffmpeg 子进程 | 进程级 `Semaphore`（默认 1）限制并发 | 防止 N 个实例把机器打满内存 |
 | 大文件 | 只下载到任务私有临时目录（RAII 清理），完成后立即删除 | 磁盘水位可控 |
 
@@ -918,7 +919,7 @@ flow.validate()?;                                   // 图结构校验，失败�
 ```
 VideoState { task: ParseTask, local_path, text, chunks }   // 每一步都整体传递，tenant 跟着走
 step1 download  → set local_path
-step2 parse     → set text（进程内 parser::parse_file；音视频尚未实现）
+step2 parse     → set text（进程内 parser::parse_file；音视频需启用 parser 的 media / asr 特性）
 step3 vectorize → 调 rag_service + ParseResultSink.on_parsed
 ```
 
@@ -1335,8 +1336,9 @@ apalis 是任务表 + 状态机 + 重试 + 看板。二者可共存：apalis 负
 
 **Q3：解析为什么不用 Rust 一次性重写，还要 Python 侧车？**（历史问答，已过期）
 解析已全部收敛到 Rust：`crates/parser` 覆盖 PDF / Office / 纯文本，Python 侧车
-`apps/doc-parser` 已删除。音视频（ASR / 抽帧）目前未实现；将来补齐时在 `crates/parser`
-内实现即可——apalis 与「解析实现选型」正交，队列不用动。
+`apps/doc-parser` 已删除。音视频（ffmpeg 抽帧 + SenseVoice 离线转写）同样在 `crates/parser`
+内实现（`feature = "media"` / `"asr"`，模型不入包，由 `PARSER_ASR_MODEL_DIR` 指定）——
+apalis 与「解析实现选型」正交，队列不用动。
 
 **Q4：任务参数里为什么一定要带 `tenant`？**
 见 §10.1，这是 worker 里唯一的租户上下文来源；缺了就会写错库。

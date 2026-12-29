@@ -261,7 +261,19 @@ pub fn run() {
             commands::sandbox_commands::sandbox_resume_session,
             commands::sandbox_commands::sandbox_release_session,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
+        .map(|app| {
+            app.run(|_app_handle, event| {
+                // 桌面形态退出时关闭托管的本机 MCP 子进程（kill_on_drop(false)，
+                // 不主动停止会在退出后残留）；`stop_all` 幂等，收到多次事件无副作用。
+                if matches!(
+                    event,
+                    tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+                ) {
+                    tauri::async_runtime::block_on(service::mcp_service::shutdown_runtime());
+                }
+            });
+        })
         .unwrap_or_else(|e| {
             tracing::error!("Tauri 应用运行出错: {}", e);
         });

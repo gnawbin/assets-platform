@@ -83,7 +83,7 @@ const TransferPage: React.FC = () => {
       in_dept_id: item.in_dept_id,
       out_user_id: item.out_user_id,
       in_user_id: item.in_user_id,
-      transfer_date: item.transfer_date,
+      transfer_date: item.transfer_date ? String(item.transfer_date).slice(0, 10) : '',
       reason: item.reason,
       status: item.status,
     });
@@ -91,8 +91,32 @@ const TransferPage: React.FC = () => {
   };
 
   const handleSubmit = async () => {
-    if (!form.asset_id || !form.out_dept_id || !form.in_dept_id || !form.out_user_id || !form.in_user_id || !form.transfer_date || !form.reason) {
-      notifyError('请填写必填字段');
+    if (!form.asset_id) {
+      notifyError('请选择资产');
+      return;
+    }
+    if (!form.out_dept_id) {
+      notifyError('请选择调出部门');
+      return;
+    }
+    if (!form.out_user_id) {
+      notifyError('请选择调出人');
+      return;
+    }
+    if (!form.in_dept_id) {
+      notifyError('请选择调入部门');
+      return;
+    }
+    if (!form.in_user_id) {
+      notifyError('请选择调入人');
+      return;
+    }
+    if (!form.transfer_date) {
+      notifyError('请选择调拨日期');
+      return;
+    }
+    if (!form.reason.trim()) {
+      notifyError('请填写调拨原因');
       return;
     }
 
@@ -162,9 +186,8 @@ const TransferPage: React.FC = () => {
             <Table striped highlightOnHover>
               <Table.Thead>
                 <Table.Tr>
-                  <Table.Th>ID</Table.Th>
                   <Table.Th>调拨编号</Table.Th>
-                  <Table.Th>资产ID</Table.Th>
+                  <Table.Th>资产名称</Table.Th>
                   <Table.Th>调出部门</Table.Th>
                   <Table.Th>调入部门</Table.Th>
                   <Table.Th>调出人</Table.Th>
@@ -178,14 +201,15 @@ const TransferPage: React.FC = () => {
               <Table.Tbody>
                 {transfers.map((item) => (
                   <Table.Tr key={item.id}>
-                    <Table.Td>{item.id}</Table.Td>
                     <Table.Td>{item.transfer_no}</Table.Td>
-                    <Table.Td>{item.asset_id}</Table.Td>
-                    <Table.Td>{item.out_dept_id}</Table.Td>
-                    <Table.Td>{item.in_dept_id}</Table.Td>
-                    <Table.Td>{item.out_user_id}</Table.Td>
-                    <Table.Td>{item.in_user_id}</Table.Td>
-                    <Table.Td>{item.transfer_date}</Table.Td>
+                    <Table.Td>{item.asset_name || '—'}</Table.Td>
+                    <Table.Td>{item.out_dept_name || '—'}</Table.Td>
+                    <Table.Td>{item.in_dept_name || '—'}</Table.Td>
+                    <Table.Td>{item.out_user_name || '—'}</Table.Td>
+                    <Table.Td>{item.in_user_name || '—'}</Table.Td>
+                    <Table.Td>
+                      {item.transfer_date ? String(item.transfer_date).slice(0, 10) : '—'}
+                    </Table.Td>
                     <Table.Td>{item.reason}</Table.Td>
                     <Table.Td>{statusBadge(item.status)}</Table.Td>
                     <Table.Td>
@@ -228,7 +252,7 @@ const TransferPage: React.FC = () => {
               <AssetSelect
                 mode="single"
                 value={form.asset_id ? String(form.asset_id) : null}
-                onChange={(id) => setForm({ ...form, asset_id: id ?? '' })}
+                onChange={(id) => setForm((prev) => ({ ...prev, asset_id: id ?? '' }))}
                 label="选择资产"
               />
             </div>
@@ -239,10 +263,10 @@ const TransferPage: React.FC = () => {
                 departmentId={form.out_dept_id ? String(form.out_dept_id) : null}
                 userId={form.out_user_id ? String(form.out_user_id) : null}
                 onDepartmentChange={(deptId) =>
-                  setForm({ ...form, out_dept_id: deptId ?? '' })
+                  setForm((prev) => ({ ...prev, out_dept_id: deptId ?? '' }))
                 }
                 onUserChange={(userId) =>
-                  setForm({ ...form, out_user_id: userId ?? '' })
+                  setForm((prev) => ({ ...prev, out_user_id: userId ?? '' }))
                 }
                 userLabel="选择调出人"
               />
@@ -254,10 +278,10 @@ const TransferPage: React.FC = () => {
                 departmentId={form.in_dept_id ? String(form.in_dept_id) : null}
                 userId={form.in_user_id ? String(form.in_user_id) : null}
                 onDepartmentChange={(deptId) =>
-                  setForm({ ...form, in_dept_id: deptId ?? '' })
+                  setForm((prev) => ({ ...prev, in_dept_id: deptId ?? '' }))
                 }
                 onUserChange={(userId) =>
-                  setForm({ ...form, in_user_id: userId ?? '' })
+                  setForm((prev) => ({ ...prev, in_user_id: userId ?? '' }))
                 }
                 userLabel="选择调入人"
               />
@@ -267,13 +291,19 @@ const TransferPage: React.FC = () => {
               label="调拨日期"
               type="date"
               value={form.transfer_date}
-              onChange={(e) => setForm({ ...form, transfer_date: e.currentTarget.value })}
+              onChange={(e) => {
+                const value = e.currentTarget.value;
+                setForm((prev) => ({ ...prev, transfer_date: value }));
+              }}
               required
             />
             <Textarea
               label="原因"
               value={form.reason}
-              onChange={(e) => setForm({ ...form, reason: e.currentTarget.value })}
+              onChange={(e) => {
+                const value = e.currentTarget.value;
+                setForm((prev) => ({ ...prev, reason: value }));
+              }}
               required
             />
             <Select
@@ -285,7 +315,9 @@ const TransferPage: React.FC = () => {
                 { value: '3', label: '已完成' },
               ]}
               value={String(form.status ?? 0)}
-              onChange={(v) => setForm({ ...form, status: v ? parseInt(v) : 0 })}
+              onChange={(v) =>
+                setForm((prev) => ({ ...prev, status: v ? parseInt(v) : 0 }))
+              }
             />
             <Group justify="flex-end" mt="md">
               <Button variant="default" onClick={() => setModalOpened(false)}>

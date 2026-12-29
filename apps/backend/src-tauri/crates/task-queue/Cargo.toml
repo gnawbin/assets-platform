@@ -21,7 +21,10 @@ apalis-cron.workspace = true
 apalis-postgres.workspace = true
 cron.workspace = true
 database.workspace = true
-parser.workspace = true
+# MCP 生成：模型输出解析与结构/依赖校验（P3）
+mcp.workspace = true
+# 音视频：media（ffmpeg 抽帧 / 元数据）+ asr（SenseVoice 转写），见 service/Cargo.toml 同名注释
+parser = {workspace = true, features = ["media", "asr"]}
 serde.workspace = true
 serde_json.workspace = true
 service.workspace = true

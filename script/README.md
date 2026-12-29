@@ -64,14 +64,22 @@ node script/fix-pnpm-native-binary.cjs --force
 
 ## dev-clean.cjs
 
-清理「挂起 / 僵死」的 Tauri + Next.js 开发进程。典型症状：上一次 `pnpm tauri-dev` 被
-`Ctrl+Z`（SIGTSTP）或终端/IDE 挂起，进程停在 `T` 状态但**仍然占用** `:1480` 端口和
-`~/.cargo/.package-cache` 文件锁，于是下一次启动必然失败：
+清理「挂起 / 僵死」的 Tauri + Next.js / 后端 HTTP 开发进程。两类典型症状：
+
+**前端**：上一次 `pnpm tauri-dev` 被 `Ctrl+Z`（SIGTSTP）或终端/IDE 挂起，进程停在 `T` 状态但
+**仍然占用** `:1480` 端口和 `~/.cargo/.package-cache` 文件锁，于是下一次启动必然失败：
 
 ```text
     Blocking waiting for file lock on package cache
 Error: listen EADDRINUSE: address already in use :::1480
        Error The "beforeDevCommand" terminated with a non-zero status code.
+```
+
+**后端**：用 `nohup ./target/debug/assets-server > /tmp/server.log 2>&1 &` 起过的实例会变成
+孤儿进程（ppid=1）继续占着 API 端口，之后 `pnpm dev:server` 每次都在 bind 处退出：
+
+```text
+绑定 TCP 监听地址 0.0.0.0:3001 失败: 端口已被占用（Address already in use (os error 98)）
 ```
 
 ### 使用方法
@@ -88,14 +96,16 @@ node script/dev-clean.cjs --dry-run
 
 - 只匹配与本仓库相关的进程：`tauri dev` 链路、绑定本端口的 `next dev`、
   `pnpm --prefix ../web dev`，以及工作目录在本仓库内的 `cargo run/build/metadata`
-  （被包缓存锁卡住的孤儿进程）；
+  （被包缓存锁卡住的孤儿进程）与 `assets-server` 二进制（`target/{debug,release}`）；
 - 先发 `SIGCONT` 再发 `SIGTERM`——处于 stopped（`T`）状态的进程收到 `SIGTERM` 也不会退出，
   必须先恢复；
 - 等 5 秒后对残留进程补 `SIGKILL`；
-- 最后打印端口与 Cargo 包缓存锁是否已释放。
+- 最后**同时复核前端端口与后端 API 端口**是否已释放，并打印 Cargo 包缓存锁状态。
 
-端口默认从 `apps/web/package.json` 的 `dev` 脚本里解析（当前为 `1480`），也可用
-`DEV_PORT` 环境变量覆盖。脚本不会改动项目里的任何文件，可以随时重复执行。
+端口来源：前端默认从 `apps/web/package.json` 的 `dev` 脚本里解析（当前 `1480`，可用
+`DEV_PORT` 覆盖）；后端按 `apps/backend/.env.toml` 的 `[api] port` 取（`bootstrap::config`
+会用它覆盖同名环境变量，所以它才是权威值；读不到才回落 `API_PORT` → `3001`）。
+脚本不会改动项目里的任何文件，可以随时重复执行。
 
 ## update-version.js
 

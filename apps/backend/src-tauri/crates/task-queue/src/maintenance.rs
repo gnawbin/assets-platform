@@ -1,9 +1,10 @@
 //! 定时维护（`apalis-cron`）
 //!
-//! P2 的维护任务只做两件**业务侧**的事（不碰 apalis 内部表结构）：
-//! 1. 收敛停滞票据：实例被强杀后 `task_ticket` 会永远停在 `pending` / `running`，
+//! P2 的维护任务只做**业务侧**的事（不碰 apalis 内部表结构）：
+//! 1. 清理本机 MCP 非默认版本缓存目录（每个实例清自己的磁盘，不参与咨询锁）；
+//! 2. 收敛停滞票据：实例被强杀后 `task_ticket` 会永远停在 `pending` / `running`，
 //!    超过阈值统一置为 `failed`，避免前端一直转圈；
-//! 2. 输出队列积压指标（`Metrics::fetch_by_queue`），供日志/告警观察。
+//! 3. 输出队列积压指标（`Metrics::fetch_by_queue`），供日志/告警观察。
 //!
 //! 关于「孤儿任务回收」：apalis-postgres 1.2.0 **没有**实现 `Vacuum` / `ResumeAbandoned`
 //! （`src/` 下只有 `queries/reenqueue_orphaned.rs` 的查询函数，无 trait impl），
@@ -102,6 +103,9 @@ async fn handle_tick(_tick: Tick, pool: Data<PgPool>) -> Result<(), BoxDynError>
 
 /// 执行维护（抢不到锁直接返回 Ok）
 async fn run_maintenance(pool: &PgPool) -> Result<(), TaskError> {
+    // 本机缓存清理与数据库无关：每个实例清自己的磁盘，不参与咨询锁
+    prune_mcp_cache(pool).await;
+
     let mut conn = pool
         .acquire()
         .await
@@ -138,8 +142,8 @@ async fn run_maintenance(pool: &PgPool) -> Result<(), TaskError> {
     Ok(())
 }
 
-/// 收敛停滞票据：`pending` / `running` 超过 `STALE_TICKET_HOURS` 一律置失败
-async fn reconcile_stale_tickets(pool: &PgPool) -> Result<u64, TaskError> {
+/// 读取启用租户的 schema 名（过滤非法标识符）
+async fn enabled_schemas(pool: &PgPool) -> Result<Vec<String>, TaskError> {
     let schemas: Vec<String> = sqlx::query_scalar(
         "SELECT schema_name FROM public.sys_tenant WHERE enable = true AND schema_name IS NOT NULL",
     )
@@ -147,11 +151,44 @@ async fn reconcile_stale_tickets(pool: &PgPool) -> Result<u64, TaskError> {
     .await
     .map_err(|e| TaskError::Transient(format!("读取租户列表失败: {e}")))?;
 
+    Ok(schemas
+        .into_iter()
+        .filter_map(|raw| ticket::sanitize_schema(&raw).ok())
+        .collect())
+}
+
+/// 清理各租户下本机 MCP 缓存里非默认版本目录（失败只告警，不影响维护）
+async fn prune_mcp_cache(pool: &PgPool) {
+    let schemas = match enabled_schemas(pool).await {
+        Ok(schemas) => schemas,
+        Err(e) => {
+            tracing::warn!(error = %e, "读取租户列表失败，跳过 MCP 缓存清理");
+            return;
+        }
+    };
     let mut total = 0u64;
-    for raw in schemas {
-        let Ok(schema) = ticket::sanitize_schema(&raw) else {
-            continue;
-        };
+    for schema in schemas {
+        match database::with_schema(
+            schema.clone(),
+            service::mcp_service::cleanup_version_cache(),
+        )
+        .await
+        {
+            Ok(removed) => total += removed,
+            Err(e) => tracing::warn!(schema = %schema, error = %e, "MCP 版本缓存清理失败"),
+        }
+    }
+    if total > 0 {
+        tracing::info!(removed = total, "MCP 非默认版本缓存清理完成");
+    }
+}
+
+/// 收敛停滞票据：`pending` / `running` 超过 `STALE_TICKET_HOURS` 一律置失败
+async fn reconcile_stale_tickets(pool: &PgPool) -> Result<u64, TaskError> {
+    let schemas = enabled_schemas(pool).await?;
+
+    let mut total = 0u64;
+    for schema in schemas {
         let sql = format!(
             "UPDATE {schema}.task_ticket SET \
              status = 'failed', \

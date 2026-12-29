@@ -18,6 +18,7 @@ jsonwebtoken.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 service.workspace = true
+edgectrl-client.workspace = true
 # 异步任务队列（P3）：解析入队、进度查询、解析结果落库钩子
 task-queue.workspace = true
 # ParseResultSink 的入参类型（parser::ParseResult）
@@ -36,6 +37,9 @@ tracing.workspace = true
 remote-shell.workspace = true
 # 图形远程桌面：中继泵用的 RelayLimits
 remote-desktop.workspace = true
+# 图形远程桌面：RDP 拓扑 B 的**上游 WS 客户端**（平台 → Devolutions Gateway `/jet/rdp`）
+# 只用于 desktop_gateway / desktop_relay::pump_ws；SSH 终端与容器终端各自用自己的泵
+tokio-tungstenite.workspace = true
 # 凭证前缀分流（utils::api_key::is_api_key_token / parse_api_key_prefix）
 utils.workspace = true
 # WS 一次性票据（uuid v4）

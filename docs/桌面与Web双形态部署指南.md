@@ -104,6 +104,31 @@ curl -s -H "Authorization: Bearer <token>" http://127.0.0.1:3001/api/numbering/r
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:1480/login
 ```
 
+#### RDP 需要 Devolutions Gateway（拓扑 B，VNC 不需要）
+
+RDP 目标按《远程桌面（RDP+VNC）实施方案》§9.3.3 的**拓扑 B** 接入：
+浏览器 → 平台 `session_ws` → 平台 WS 客户端 → Devolutions Gateway `/jet/rdp` → 目标 3389。
+三项配置写在 `apps/backend/.env.toml` 的 `[desktop]` 段（键名 → 环境变量见该文档 §10.4）：
+
+```toml
+[desktop]
+# 网关的 HTTP/WS 口 + /jet/rdp（不是 8181 那个 TCP 口）；http:// 会自动按 ws:// 处理
+gateway_url = "ws://127.0.0.1:7171/jet/rdp"
+# 网关的 provisioner 私钥（与网关侧 PROVISIONER_PRIVATE_KEY_B64 同一把）；也可写内联 PEM（以 ----- 开头）
+gateway_provisioner_key = "/etc/assets-deploy/gateway/provisioner.key"
+gateway_token_ttl_secs = 60
+```
+
+改完必须**重启后端**（`OnceLock` 缓存）。自查口径：
+
+| 现象 | 结论 |
+|---|---|
+| RDP 目标 `POST /api/ops/desktop/sessions` → **503**「RDP 需要 Devolutions Gateway（… 未配置）」 | 三项里缺了 `gateway_url` / `gateway_provisioner_key`，或私钥文件读不到 / 不是 RSA PEM（VNC 目标不受影响） |
+| 开会话 **200** 拿到票据，但 WS 升级 **502**「连接 Devolutions Gateway 失败…」 | 平台连不上网关：网关没起、端口不通、`gateway_url` 不是 `/jet/rdp` 入口 |
+| WS 101 之后浏览器报 `kind()=4/5` + `代理 HTTP 401`，网关日志 `bad token: failed to verify token signature using main provisioner key` | 私钥不是网关那把 provisioner 私钥（delegation / sub-provisioner 公钥均不可用，§9.3.3 G3） |
+
+平台签的 RDP 关联令牌（RS256 ASSOCIATION JWT）**不进任何日志**，只随响应 `rdp_auth_token` 交给前端，由 IronRDP 放进 RDCleanPath PDU 的 `proxy_auth`。
+
 停止：各终端 `Ctrl+C`；后台残留可 `pkill -f target/debug/assets-server`。
 
 #### 端口占用与多实例
@@ -112,12 +137,19 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:1480/login
 （常见于自己之前 `nohup`/`setsid` 起的、或 IDE 里没关掉的旧进程）：
 
 ```bash
-ss -ltnp | grep :3001                 # 看占用进程与 pid
-pkill -f target/debug/assets-server   # 停止残留实例
+pnpm dev:kill                         # 一键收掉本项目残留：assets-server(:3001) + next dev(:1480) + 卡锁的 cargo
+ss -ltnp | grep -E ':(3001|1480)'     # 看占用进程与 pid
+pkill -f target/debug/assets-server   # 只停后端残留实例
 ```
+
+`pnpm dev:kill`（`script/dev-clean.cjs`）收尾会**同时复核 3001 与 1480 是否都已释放**；
+后端端口按 `apps/backend/.env.toml` 的 `[api] port` 取（与 `bootstrap::config` 覆盖
+`API_PORT` 的语义一致，取不到才回落 `API_PORT` 环境变量 → 3001），前端端口仍可用 `DEV_PORT` 覆盖。
 
 启动器**只在绑定成功之后**才打印 `HTTP API 服务启动于 …`，看到该行即代表端口确实拿到了；
 绑定失败时只有上面那条带排查命令的报错，不会再出现误导性的「启动于」日志。
+**绑定失败的新进程也不再启动任何后台 worker**（SSH 主机监控 / SCADA 心跳判定 / 各类清理
+全部排在 bind 成功之后才 spawn），抢端口失败的实例不会写库、不会对 SSH 目标建连。
 
 想并排跑第二个实例：`API_PORT=3002 pnpm dev:server` **不生效**——`bootstrap::config` 读
 `.env.toml` 时对每个键无条件 `set_var`，`[api] port = 3001` 会把环境变量盖回去。正确做法：

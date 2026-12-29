@@ -1,0 +1,29 @@
+[package]
+description = "MCP 资产治理：协议契约 + JSON-RPC 信封 + 固定规范与静态校验（零 HTTP / 零数据库）"
+edition = "2024"
+name = "mcp"
+version = "0.1.0"
+
+[lints]
+workspace = true
+
+# 所有依赖版本均在根 Cargo.toml 的 [workspace.dependencies] 中定义，禁止在此写 version。
+#
+# P0：契约（model / error）、JSON-RPC 信封（jsonrpc）、固定规范（spec）、
+# 结构与依赖校验（validate）。
+# P1：transport（streamable-http / sse / stdio）——届时才引入 reqwest / tokio 的进程能力。
+# P2：runtime（命令与环境白名单、缓存物化、进程启停）。
+#
+# 依赖方向（硬约束，见 docs/MCP资产治理/MCP资产化治理平台设计方案.md §3）：
+# api → service → mcp → llm / storage / database / utils；
+# 禁止 mcp → api / gateway / bootstrap（桌面形态不得把 Tauri 拖进来）。
+[dependencies]
+# HTTP 传输（P1）：streamable_http；SSE 在 P2 之后跟随 runtime 一并落地
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# 本机进程托管（P2）：命令白名单 / 缓存物化 / 启停 / 日志
+tokio.workspace = true
+# 进程级 rustls provider 安装（reqwest 0.13 使用 rustls-no-provider，必须先装 ring）
+utils.workspace = true

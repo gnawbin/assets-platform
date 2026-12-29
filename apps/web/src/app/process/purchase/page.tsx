@@ -101,15 +101,35 @@ const PurchasePage: React.FC = () => {
             reason: item.reason,
             status: item.status,
             supplier: item.supplier || '',
-            purchase_date: item.purchase_date || '',
-            arrive_date: item.arrive_date || '',
+            purchase_date: item.purchase_date ? String(item.purchase_date).slice(0, 10) : '',
+            arrive_date: item.arrive_date ? String(item.arrive_date).slice(0, 10) : '',
         });
         setModalOpened(true);
     };
 
     const handleSubmit = async () => {
-        if (!form.asset_name || !form.category_id || !form.quantity || !form.apply_user || !form.dept_id || !form.reason) {
-            notifyError('请填写必填字段');
+        if (!form.asset_name.trim()) {
+            notifyError('请填写资产名称');
+            return;
+        }
+        if (!form.category_id) {
+            notifyError('请选择分类');
+            return;
+        }
+        if (!form.quantity) {
+            notifyError('请填写数量');
+            return;
+        }
+        if (!form.dept_id) {
+            notifyError('请选择申请部门');
+            return;
+        }
+        if (!form.apply_user) {
+            notifyError('请选择申请人');
+            return;
+        }
+        if (!form.reason.trim()) {
+            notifyError('请填写采购原因');
             return;
         }
 
@@ -180,10 +200,9 @@ const PurchasePage: React.FC = () => {
                         <Table striped highlightOnHover>
                             <Table.Thead>
                                 <Table.Tr>
-                                    <Table.Th>ID</Table.Th>
                                     <Table.Th>采购编号</Table.Th>
                                     <Table.Th>资产名称</Table.Th>
-                                    <Table.Th>分类ID</Table.Th>
+                                    <Table.Th>分类</Table.Th>
                                     <Table.Th>数量</Table.Th>
                                     <Table.Th>申请人</Table.Th>
                                     <Table.Th>部门</Table.Th>
@@ -194,13 +213,12 @@ const PurchasePage: React.FC = () => {
                             <Table.Tbody>
                                 {purchases.map((item) => (
                                     <Table.Tr key={item.id}>
-                                        <Table.Td>{item.id}</Table.Td>
                                         <Table.Td>{item.purchase_no}</Table.Td>
                                         <Table.Td>{item.asset_name}</Table.Td>
-                                        <Table.Td>{item.category_id}</Table.Td>
+                                        <Table.Td>{item.category_name || '—'}</Table.Td>
                                         <Table.Td>{item.quantity}</Table.Td>
-                                        <Table.Td>{item.apply_user}</Table.Td>
-                                        <Table.Td>{item.dept_id}</Table.Td>
+                                        <Table.Td>{item.apply_user_name || '—'}</Table.Td>
+                                        <Table.Td>{item.dept_name || '—'}</Table.Td>
                                         <Table.Td>{statusBadge(item.status)}</Table.Td>
                                         <Table.Td>
                                             <Group gap="xs">
@@ -240,44 +258,65 @@ const PurchasePage: React.FC = () => {
                         <TextInput
                             label="资产名称"
                             value={form.asset_name}
-                            onChange={(e) => setForm({ ...form, asset_name: e.currentTarget.value })}
+                            onChange={(e) => {
+                                const value = e.currentTarget.value;
+                                setForm((prev) => ({ ...prev, asset_name: value }));
+                            }}
                             required
                         />
                         <TextInput
                             label="分类ID"
                             type="number"
                             value={form.category_id || ''}
-                            onChange={(e) => setForm({ ...form, category_id: e.currentTarget.value })}
+                            onChange={(e) => {
+                                const value = e.currentTarget.value;
+                                setForm((prev) => ({ ...prev, category_id: value }));
+                            }}
                             required
                         />
                         <TextInput
                             label="型号"
                             value={form.model || ''}
-                            onChange={(e) => setForm({ ...form, model: e.currentTarget.value })}
+                            onChange={(e) => {
+                                const value = e.currentTarget.value;
+                                setForm((prev) => ({ ...prev, model: value }));
+                            }}
                         />
                         <TextInput
                             label="制造商"
                             value={form.manufacturer || ''}
-                            onChange={(e) => setForm({ ...form, manufacturer: e.currentTarget.value })}
+                            onChange={(e) => {
+                                const value = e.currentTarget.value;
+                                setForm((prev) => ({ ...prev, manufacturer: value }));
+                            }}
                         />
                         <TextInput
                             label="数量"
                             type="number"
                             value={form.quantity || ''}
-                            onChange={(e) => setForm({ ...form, quantity: parseInt(e.currentTarget.value) || 1 })}
+                            onChange={(e) => {
+                                const value = parseInt(e.currentTarget.value) || 1;
+                                setForm((prev) => ({ ...prev, quantity: value }));
+                            }}
                             required
                         />
                         <TextInput
                             label="单价"
                             type="number"
                             value={form.unit_price || ''}
-                            onChange={(e) => setForm({ ...form, unit_price: parseFloat(e.currentTarget.value) || 0 })}
+                            onChange={(e) => {
+                                const value = parseFloat(e.currentTarget.value) || 0;
+                                setForm((prev) => ({ ...prev, unit_price: value }));
+                            }}
                         />
                         <TextInput
                             label="总价"
                             type="number"
                             value={form.total_price || ''}
-                            onChange={(e) => setForm({ ...form, total_price: parseFloat(e.currentTarget.value) || 0 })}
+                            onChange={(e) => {
+                                const value = parseFloat(e.currentTarget.value) || 0;
+                                setForm((prev) => ({ ...prev, total_price: value }));
+                            }}
                         />
                         <div>
                             <Text size="sm" fw={500} mb={4}>申请人</Text>
@@ -285,10 +324,10 @@ const PurchasePage: React.FC = () => {
                                 departmentId={form.dept_id ? String(form.dept_id) : null}
                                 userId={form.apply_user ? String(form.apply_user) : null}
                                 onDepartmentChange={(deptId) =>
-                                    setForm({ ...form, dept_id: deptId ?? '' })
+                                    setForm((prev) => ({ ...prev, dept_id: deptId ?? '' }))
                                 }
                                 onUserChange={(userId) =>
-                                    setForm({ ...form, apply_user: userId ?? '' })
+                                    setForm((prev) => ({ ...prev, apply_user: userId ?? '' }))
                                 }
                                 userLabel="选择申请人"
                             />
@@ -296,25 +335,37 @@ const PurchasePage: React.FC = () => {
                         <Textarea
                             label="采购原因"
                             value={form.reason}
-                            onChange={(e) => setForm({ ...form, reason: e.currentTarget.value })}
+                            onChange={(e) => {
+                                const value = e.currentTarget.value;
+                                setForm((prev) => ({ ...prev, reason: value }));
+                            }}
                             required
                         />
                         <TextInput
                             label="供应商"
                             value={form.supplier || ''}
-                            onChange={(e) => setForm({ ...form, supplier: e.currentTarget.value })}
+                            onChange={(e) => {
+                                const value = e.currentTarget.value;
+                                setForm((prev) => ({ ...prev, supplier: value }));
+                            }}
                         />
                         <TextInput
                             label="采购日期"
                             type="date"
                             value={form.purchase_date || ''}
-                            onChange={(e) => setForm({ ...form, purchase_date: e.currentTarget.value })}
+                            onChange={(e) => {
+                                const value = e.currentTarget.value;
+                                setForm((prev) => ({ ...prev, purchase_date: value }));
+                            }}
                         />
                         <TextInput
                             label="到货日期"
                             type="date"
                             value={form.arrive_date || ''}
-                            onChange={(e) => setForm({ ...form, arrive_date: e.currentTarget.value })}
+                            onChange={(e) => {
+                                const value = e.currentTarget.value;
+                                setForm((prev) => ({ ...prev, arrive_date: value }));
+                            }}
                         />
                         <Select
                             label="状态"
@@ -326,7 +377,9 @@ const PurchasePage: React.FC = () => {
                                 { value: '4', label: '已到货' },
                             ]}
                             value={String(form.status ?? 0)}
-                            onChange={(v) => setForm({ ...form, status: v ? parseInt(v) : 0 })}
+                            onChange={(v) =>
+                                setForm((prev) => ({ ...prev, status: v ? parseInt(v) : 0 }))
+                            }
                         />
                         <Group justify="flex-end" mt="md">
                             <Button variant="default" onClick={() => setModalOpened(false)}>

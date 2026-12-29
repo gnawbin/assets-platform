@@ -909,7 +909,12 @@ pub async fn init_tenant_tables(pool: &PgPool, schema: &str) -> Result<()> {
     // 运维终端（SSH 主机配置 + 会话审计）随租户表一起初始化
     migrate_tenant_terminal_tables(pool, schema).await?;
     // 异步任务队列进度表（task_ticket）随租户表一起初始化
-    migrate_tenant_task_queue_tables(pool, schema).await
+    migrate_tenant_task_queue_tables(pool, schema).await?;
+    // MCP 资产治理表（mcp_*）随租户表一起初始化；依赖 task_ticket 的 ref_id 增量列，
+    // 因此必须排在 task_queue 迁移之后
+    migrate_tenant_mcp_tables(pool, schema).await?;
+    // SCADA 组态模块表（独立模块）随租户表一起初始化
+    migrate_tenant_scada_tables(pool, schema).await
 }
 
 /// 迁移单个租户的异步任务队列进度表（幂等，可重复执行）
@@ -937,6 +942,64 @@ pub async fn migrate_all_tenant_task_queue_tables(pool: &PgPool) -> Result<()> {
             tracing::warn!("租户 '{}' 任务进度表迁移失败: {}", schema, e);
         } else {
             tracing::info!("租户 '{}' 任务进度表迁移完成", schema);
+        }
+    }
+    Ok(())
+}
+
+/// 迁移单个租户的 MCP 资产治理表（幂等，可重复执行）
+///
+/// 六张业务表 + `task_ticket.ref_id` 增量列；必须在 `task_queue_migration`
+/// 之后执行（否则 `COMMENT ON COLUMN ...task_ticket.ref_id` 会因表不存在失败）。
+#[allow(dead_code)]
+pub async fn migrate_tenant_mcp_tables(pool: &PgPool, schema: &str) -> Result<()> {
+    let sql = include_str!("sql/mcp_module_migration.sql");
+    execute_sql_content_with_schema(pool, sql, schema, "mcp_module_migration").await
+}
+
+/// 迁移所有已启用租户的 MCP 资产治理表（应用启动时调用）
+#[allow(dead_code)]
+pub async fn migrate_all_tenant_mcp_tables(pool: &PgPool) -> Result<()> {
+    let schemas: Vec<String> = sqlx::query_scalar::<_, String>(
+        "SELECT schema_name FROM public.sys_tenant WHERE enable = true AND schema_name IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| anyhow!("读取租户 schema 列表失败: {}", e))?;
+
+    for schema in schemas {
+        if let Err(e) = migrate_tenant_mcp_tables(pool, &schema).await {
+            // 单个租户迁移失败不阻断启动流程，只记录告警
+            tracing::warn!("租户 '{}' MCP 治理表迁移失败: {}", schema, e);
+        } else {
+            tracing::info!("租户 '{}' MCP 治理表迁移完成", schema);
+        }
+    }
+    Ok(())
+}
+
+/// 迁移单个租户的 SCADA 组态模块表（幂等，可重复执行）
+#[allow(dead_code)]
+pub async fn migrate_tenant_scada_tables(pool: &PgPool, schema: &str) -> Result<()> {
+    let sql = include_str!("sql/tenant_scada_migration.sql");
+    execute_sql_content_with_schema(pool, sql, schema, "tenant_scada_migration").await
+}
+
+/// 迁移所有已启用租户的 SCADA 组态模块表（应用启动时调用）
+#[allow(dead_code)]
+pub async fn migrate_all_tenant_scada_tables(pool: &PgPool) -> Result<()> {
+    let schemas: Vec<String> = sqlx::query_scalar::<_, String>(
+        "SELECT schema_name FROM public.sys_tenant WHERE enable = true AND schema_name IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| anyhow!("读取租户 schema 列表失败: {}", e))?;
+
+    for schema in schemas {
+        if let Err(e) = migrate_tenant_scada_tables(pool, &schema).await {
+            tracing::warn!("租户 '{}' SCADA 组态表迁移失败: {}", schema, e);
+        } else {
+            tracing::info!("租户 '{}' SCADA 组态表迁移完成", schema);
         }
     }
     Ok(())
@@ -1410,6 +1473,24 @@ pub async fn init_postgres_database(config: PostgresConfig) -> Result<()> {
     )
     .await;
 
+    // 11.5 迁移其余租户的 MCP 资产治理表（默认租户已在 init_tenant_tables 中完成）
+    tracing::info!("正在迁移租户 MCP 治理表...");
+    run_init_step(
+        &mut failures,
+        "其余租户 MCP 治理表迁移",
+        migrate_all_tenant_mcp_tables(&pool),
+    )
+    .await;
+
+    // 11.6 迁移其余租户的 SCADA 组态模块表（默认租户已在 init_tenant_tables 中完成）
+    tracing::info!("正在迁移租户 SCADA 组态表...");
+    run_init_step(
+        &mut failures,
+        "其余租户 SCADA 组态表迁移",
+        migrate_all_tenant_scada_tables(&pool),
+    )
+    .await;
+
     // 12. 初始化知识库模块 public 表
     tracing::info!("正在初始化知识库模块 public 表...");
     run_init_step(
@@ -1471,6 +1552,118 @@ mod tests {
         assert!(should_run_init(false, false, false));
         // PG_INIT_ON_EXISTING=true → 任何情况都初始化
         assert!(should_run_init(false, true, true));
+    }
+
+    /// 护栏：嵌入式 SQL 脚本不得把 PostgreSQL 保留字当成未加引号的列名
+    ///
+    /// 2026-12-16 踩坑：`tenant_scada_migration.sql` 写过 `offset NUMERIC(18,6)` —— `OFFSET` 是
+    /// PG 保留字（`pg_get_keywords().catcode = 'R'`），未加引号直接让 `CREATE TABLE scada_point`
+    /// 语法错误；而每个 SQL 文件在单事务里执行 → 整份 SCADA 迁移回滚 → 启动时报
+    /// 「数据库初始化部分步骤失败: 租户表结构」。这里按「行首未加引号的标识符 + 常见列类型」
+    /// 的列定义形态扫描全部嵌入脚本，命中保留字即失败（保留字表与
+    /// `crates/service/src/tenant_service.rs::RESERVED_SQL_KEYWORDS` 同源）。
+    #[test]
+    fn embedded_sql_column_names_avoid_pg_reserved_keywords() {
+        const SCRIPTS: [(&str, &str); 13] = [
+            ("gateway_migration.sql", include_str!("sql/gateway_migration.sql")),
+            (
+                "knowledge_module_migration.sql",
+                include_str!("sql/knowledge_module_migration.sql"),
+            ),
+            (
+                "mcp_module_migration.sql",
+                include_str!("sql/mcp_module_migration.sql"),
+            ),
+            (
+                "ops_module_migration.sql",
+                include_str!("sql/ops_module_migration.sql"),
+            ),
+            (
+                "public_initial_data.sql",
+                include_str!("sql/public_initial_data.sql"),
+            ),
+            (
+                "public_migration.sql",
+                include_str!("sql/public_migration.sql"),
+            ),
+            ("public_tables.sql", include_str!("sql/public_tables.sql")),
+            (
+                "task_queue_migration.sql",
+                include_str!("sql/task_queue_migration.sql"),
+            ),
+            (
+                "tenant_initial_data.sql",
+                include_str!("sql/tenant_initial_data.sql"),
+            ),
+            (
+                "tenant_scada_migration.sql",
+                include_str!("sql/tenant_scada_migration.sql"),
+            ),
+            ("tenant_tables.sql", include_str!("sql/tenant_tables.sql")),
+            (
+                "tenant_workflow_migration.sql",
+                include_str!("sql/tenant_workflow_migration.sql"),
+            ),
+            (
+                "terminal_module_migration.sql",
+                include_str!("sql/terminal_module_migration.sql"),
+            ),
+        ];
+
+        const RESERVED_SQL_KEYWORDS: &str =
+            "all analyse analyze and any array as asc asymmetric both case cast \
+             check collate collation column concurrently constraint create cross current_catalog \
+             current_date current_role current_schema current_time current_timestamp current_user \
+             default deferrable desc distinct do else end except false fetch for foreign freeze \
+             from full grant group having ilike in initially inner intersect into is isnull join \
+             lateral leading left like limit localtime localtimestamp natural not notnull null \
+             offset on only or order outer overlaps placing primary references returning right \
+             select session_user similar some symmetric table tablesample then to trailing true \
+             union unique user using variadic verbose when where window with";
+
+        // 只扫描列定义形态：行首未加引号的标识符 + 常见列类型
+        const COLUMN_TYPES: [&str; 27] = [
+            "bigint", "bigserial", "varchar", "text", "jsonb", "boolean", "smallint", "integer",
+            "int", "numeric", "decimal", "timestamptz", "timestamp", "uuid", "real", "double",
+            "bytea", "date", "time", "char", "serial", "bool", "int2", "int4", "int8", "float4",
+            "float8",
+        ];
+
+        let mut offenders = Vec::new();
+        for (file, sql) in SCRIPTS {
+            for (idx, line) in sql.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("--") {
+                    continue;
+                }
+                let mut parts = trimmed.split_whitespace();
+                let (Some(ident), Some(type_token)) = (parts.next(), parts.next()) else {
+                    continue;
+                };
+                // 带引号的标识符（"offset"）已安全；只检查裸标识符（未加引号会被折叠成小写）
+                if !ident
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                {
+                    continue;
+                }
+                let type_name = type_token
+                    .trim_end_matches(|c| c == ',' || c == '(')
+                    .to_ascii_lowercase();
+                if !COLUMN_TYPES.contains(&type_name.as_str()) {
+                    continue;
+                }
+                if RESERVED_SQL_KEYWORDS.split_whitespace().any(|k| k == ident) {
+                    offenders.push(format!("{file}:{}: {trimmed}", idx + 1));
+                }
+            }
+        }
+
+        assert!(
+            offenders.is_empty(),
+            "以下 SQL 列定义把 PostgreSQL 保留字用作未加引号的列名（会报 syntax error，必须加双引号）:\n{}",
+            offenders.join("\n")
+        );
     }
 
     #[test]

@@ -164,6 +164,10 @@ pub async fn serve_http(pool: sqlx::PgPool, llm_router: Arc<LLMRouter>) -> Resul
     tracing::info!("正在启动 HTTP API 服务...");
     let result = api::start_http_server_with(pool, Some(llm_router), docs).await;
 
+    // 关闭所有托管的本机 MCP 子进程（HTTP 收到信号 / 异常退出时兜底；
+    // 正常启停也可在 `task-queue` 维护 cron 外由调用方显式触发）。
+    service::mcp_service::shutdown_runtime().await;
+
     // HTTP 已退出（收到信号或异常）：先停 worker，再返回结果
     if let Some(runtime) = queue_runtime {
         runtime.shutdown().await;

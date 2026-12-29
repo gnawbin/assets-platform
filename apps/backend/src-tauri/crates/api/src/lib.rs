@@ -15,6 +15,8 @@ pub mod department_routes;
 pub mod health;
 pub mod knowledge_routes;
 pub mod knowledge_asset_routes;
+// MCP 资产治理（P1）：注册 / 测试 / 发现 / 执行 / 变量
+pub mod mcp_routes;
 pub mod task_routes;
 pub mod task_sink;
 pub mod llm_routes;
@@ -24,6 +26,12 @@ pub mod oauth_error;
 pub mod oauth_routes;
 pub mod oauth_session;
 pub mod ops_routes;
+pub mod scada_routes;
+pub mod scada_ingest_routes;
+pub mod scada_opcua_routes;
+pub mod scada_orchestration_routes;
+pub mod scada_control_routes;
+pub mod scada_alarm_routes;
 pub mod process_routes;
 pub mod register_routes;
 pub mod response;
@@ -41,6 +49,8 @@ pub mod ssh_ticket;
 // 运维终端 SFTP：文件浏览 / 上传 / 下载（下载走一次性票据，单独装配）
 pub mod sftp_routes;
 // 图形远程桌面（VNC / RDP）：目标 CRUD + 会话票据 + WS 字节中继
+// `desktop_gateway` 是 RDP 拓扑 B 的上游 WS 客户端（平台 → Devolutions Gateway）
+pub mod desktop_gateway;
 pub mod desktop_relay;
 pub mod desktop_routes;
 pub mod desktop_ticket;
@@ -106,6 +116,10 @@ fn check_jwt_secret(secret: Option<&str>) -> anyhow::Result<()> {
 ///
 /// 单独抽出来是为了让「端口被占用」的提示可以被单测覆盖，
 /// 且保证 `start_http_server_with` 只在**绑定成功之后**才打印启动日志。
+///
+/// 调用顺序约束：`start_http_server_with` 把全部后台 `spawn_*` worker 排在
+/// [`bind_listener`] **成功之后**。端口被占用时进程必须零副作用退出——
+/// 否则那个注定失败的实例仍会写库（SSH 监控样本、SCADA 判定）并对外建连。
 async fn bind_listener(addr: SocketAddr) -> anyhow::Result<tokio::net::TcpListener> {
     match tokio::net::TcpListener::bind(addr).await {
         Ok(listener) => Ok(listener),
@@ -134,6 +148,27 @@ fn bind_error_message(addr: SocketAddr, err: &std::io::Error) -> String {
     } else {
         format!("绑定 TCP 监听地址 {} 失败: {}", addr, err)
     }
+}
+
+/// 由 `API_BIND` / `API_PORT` 计算监听地址（纯函数，便于单测）
+///
+/// 缺省语义与改造前保持一致：
+/// - `API_PORT` 缺失 / 空串 / 不可解析 → 回落 `3001`（不把服务拦在启动阶段）
+/// - `API_BIND` 缺失 / 空串 → `0.0.0.0`（避免桌面端 `localhost` 解析到 ::1 时连不上）
+///
+/// 只有 `bind:port` 组不成合法 [`SocketAddr`] 才返回 `Err`（提示里带原始取值）。
+fn resolve_listen_addr(bind: Option<&str>, port: Option<&str>) -> anyhow::Result<SocketAddr> {
+    let port: u16 = port
+        .map(str::trim)
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(3001);
+    let bind = bind
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .unwrap_or("0.0.0.0");
+    format!("{}:{}", bind, port)
+        .parse()
+        .map_err(|e| anyhow::anyhow!("API_BIND/API_PORT 非法（{}:{}）: {}", bind, port, e))
 }
 
 /// 启动 HTTP API 服务（可注入额外路由）
@@ -171,40 +206,16 @@ pub async fn start_http_server_with(
     // OAuth 2.1 传输护栏（§8.2）：启用 AS 且 issuer 为 http 时打印 WARN 横幅
     oauth_routes::warn_if_insecure_transport();
 
-    // ===== 后台清理任务（§7.7）：过期授权码 / 刷新令牌 / 浏览器会话 =====
-    // 每小时跑一次，失败只记日志（不 panic、不影响服务）。
-    spawn_cleanup_task();
-
-    // ===== 沙箱空闲回收（设计文档 §6.2）：未启用时内部直接返回 =====
-    service::sandbox_service::spawn_idle_reaper();
-
-    // ===== 沙箱审计保留期清理（每日一次；失败只 WARN）=====
-    spawn_sandbox_audit_cleanup();
-
-    // ===== SSH 会话空闲回收（方案 §4.3）：进程内只启动一次 =====
-    service::ssh_service::spawn_idle_reaper();
-
-    // ===== SSH 主机监控后台采集（内存 / 磁盘 / 系统 / 进程 + 趋势落库）=====
-    service::ssh_monitor_service::spawn_monitor_worker();
-
-    // ===== 容器终端会话空闲回收（仅 OPS_CONTAINER_EXEC_ENABLED=true 时生效）=====
-    service::container_exec_service::spawn_idle_reaper();
-
-    let port: u16 = std::env::var("API_PORT")
-        .unwrap_or_else(|_| "3001".to_string())
-        .parse()
-        .unwrap_or(3001);
-
     // 监听地址：`API_BIND` 指定网卡地址，缺省 `0.0.0.0`（与改造前一致，避免桌面端
     // `localhost` 解析到 ::1 时连不上 127.0.0.1 的回归）。
     //
     // 部署建议：
     // - 桌面形态：只需本机 WebView 访问，可设 `API_BIND=127.0.0.1` 收敛暴露面
     // - 无头服务端（crates/server）：建议 `API_BIND=127.0.0.1`，对外由 nginx 反代
-    let bind = std::env::var("API_BIND").unwrap_or_else(|_| "0.0.0.0".to_string());
-    let addr: SocketAddr = format!("{}:{}", bind, port)
-        .parse()
-        .map_err(|e| anyhow::anyhow!("API_BIND/API_PORT 非法（{}:{}）: {}", bind, port, e))?;
+    let addr = resolve_listen_addr(
+        std::env::var("API_BIND").ok().as_deref(),
+        std::env::var("API_PORT").ok().as_deref(),
+    )?;
 
     if !addr.ip().is_loopback() {
         tracing::warn!(
@@ -235,8 +246,43 @@ pub async fn start_http_server_with(
 
     // 先绑定再打印：端口被占用时不能出现「启动于 …」的假成功日志（曾导致排查时
     // 误以为服务已起来，实际是旧实例占着端口）。
+    //
+    // 绑定同时也是「后台任务」的启动闸门：所有 `spawn_*` worker 都排在 bind 成功之后。
+    // 曾经的顺序是「先 spawn 再 bind」，端口被占用时那个注定失败的进程仍会跑一轮
+    // SSH 主机监控采集（对 `ops_ssh_target` 发起 russh 建连并写样本）与 SCADA 判定，
+    // 既污染数据又违反「SSH 监控单实例」约定；现在 bind 失败即返回，进程零副作用。
     let listener = bind_listener(addr).await?;
     info!("HTTP API 服务启动于 http://{}", addr);
+
+    // ===== 以下后台任务只在「端口确实拿到」之后才启动 =====
+
+    // 后台清理任务（§7.7）：过期授权码 / 刷新令牌 / 浏览器会话
+    // 每小时跑一次，失败只记日志（不 panic、不影响服务）。
+    spawn_cleanup_task();
+
+    // 沙箱空闲回收（设计文档 §6.2）：未启用时内部直接返回
+    service::sandbox_service::spawn_idle_reaper();
+
+    // 沙箱审计保留期清理（每日一次；失败只 WARN）
+    spawn_sandbox_audit_cleanup();
+
+    // SSH 会话空闲回收（方案 §4.3）：进程内只启动一次
+    service::ssh_service::spawn_idle_reaper();
+
+    // SSH 主机监控后台采集（内存 / 磁盘 / 系统 / 进程 + 趋势落库）
+    service::ssh_monitor_service::spawn_monitor_worker();
+
+    // SCADA 心跳超时离线判定（离线边缘及其设备标记 offline）
+    service::scada_health_service::spawn_heartbeat_watchdog();
+
+    // SCADA 后台维护清理（ingest 批次 / 同步日志 / 已恢复告警保留期）
+    service::scada_maintenance_service::spawn_maintenance_worker();
+
+    // 容器终端会话空闲回收（仅 OPS_CONTAINER_EXEC_ENABLED=true 时生效）
+    service::container_exec_service::spawn_idle_reaper();
+
+    // 远程桌面陈旧会话回收（票据过期仍未连上的 opening 会话，释放并发配额）
+    service::desktop_service::spawn_idle_reaper();
     // `into_make_service_with_connect_info`：让 handler / 中间件能取到 TCP 对端地址，
     // `OAUTH_TRUSTED_CIDRS` 白名单在未配置 `TRUST_PROXY_HEADERS` 时依赖它。
     axum::serve(
@@ -681,6 +727,74 @@ fn create_router(pool: sqlx::PgPool) -> Router {
         .route("/api/tasks/parse", post(task_routes::push_parse))
         .route("/api/tasks", get(task_routes::list_tasks))
         .route("/api/tasks/{taskId}", get(task_routes::get_task_status))
+        // MCP 资产治理（P1）：远程 MCP 注册 / 测试 / 发现 / 执行 / 变量
+        // 注：`{serviceId}` / `{toolName}` 与前端命令参数名逐字一致
+        .route(
+            "/api/mcp/services",
+            get(mcp_routes::list_services).post(mcp_routes::create_service),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}",
+            get(mcp_routes::get_service)
+                .put(mcp_routes::update_service)
+                .delete(mcp_routes::delete_service),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}/test",
+            post(mcp_routes::test_service),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}/discover",
+            post(mcp_routes::discover_service),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}/tools",
+            get(mcp_routes::list_tools),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}/tools/{toolName}/execute",
+            post(mcp_routes::execute_tool),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}/vars",
+            get(mcp_routes::list_vars).put(mcp_routes::save_vars),
+        )
+        // MCP 版本 / 本机运行（P2）
+        .route(
+            "/api/mcp/services/{serviceId}/versions",
+            get(mcp_routes::list_versions).post(mcp_routes::create_version),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}/versions/{versionId}/rollback",
+            post(mcp_routes::rollback_version),
+        )
+        .route(
+            "/api/mcp/versions/{versionId}",
+            delete(mcp_routes::delete_version),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}/start",
+            post(mcp_routes::start_service),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}/stop",
+            post(mcp_routes::stop_service),
+        )
+        .route(
+            "/api/mcp/services/{serviceId}/logs",
+            get(mcp_routes::get_logs),
+        )
+        // MCP 生成器 / 队列（P3）
+        .route("/api/mcp/generate", post(mcp_routes::generate_mcp_service))
+        .route("/api/mcp/tasks", get(mcp_routes::list_mcp_tasks))
+        .route(
+            "/api/mcp/tasks/{taskId}/retry",
+            post(mcp_routes::retry_mcp_task),
+        )
+        .route(
+            "/api/mcp/tasks/{taskId}",
+            delete(mcp_routes::delete_mcp_task),
+        )
         // LLM 厂商 / 模型 / 用户偏好
         // 注：`fetch-models` 的占位符用 `{providerId}`（命令参数名），
         // 其余路径占位符 `{id}` 对应命令的 `id`，前端 extractParams 才能剥离。
@@ -815,6 +929,60 @@ fn create_router(pool: sqlx::PgPool) -> Router {
         .route("/api/ops/connections/{id}/collect", post(ops_routes::collect_now))
         .route("/api/ops/links", get(ops_routes::list_links))
         .route("/api/ops/links/{linkId}/bind", post(ops_routes::bind_link))
+        // SCADA 组态模块（Phase 1 基础数据）
+        .route("/api/scada/edges", get(scada_routes::list_edges))
+        .route("/api/scada/edges", post(scada_routes::create_edge))
+        .route("/api/scada/edges/ingest/batch", post(scada_ingest_routes::ingest_batch))
+        .route("/api/scada/edges/{id}", get(scada_routes::get_edge))
+        .route("/api/scada/edges/{id}", put(scada_routes::update_edge))
+        .route("/api/scada/edges/{id}", delete(scada_routes::delete_edge))
+        .route("/api/scada/edges/{id}/test", post(scada_routes::test_edge))
+        .route("/api/scada/edges/{id}/sync", post(scada_routes::sync_edge))
+        // SCADA OPC UA 代理（EdgeCtrl HTTP）
+        .route("/api/scada/edges/{edgeId}/opcua/tree", get(scada_opcua_routes::get_tree))
+        .route("/api/scada/edges/{edgeId}/opcua/nodes", post(scada_opcua_routes::create_node))
+        .route("/api/scada/edges/{edgeId}/opcua/nodes/{nodeId}", put(scada_opcua_routes::update_node))
+        .route("/api/scada/edges/{edgeId}/opcua/nodes/{nodeId}", delete(scada_opcua_routes::delete_node))
+        .route("/api/scada/edges/{edgeId}/opcua/mappings", get(scada_opcua_routes::list_mappings))
+        .route("/api/scada/edges/{edgeId}/opcua/mappings", post(scada_opcua_routes::create_mapping))
+        .route("/api/scada/edges/{edgeId}/opcua/mappings/{mappingId}", put(scada_opcua_routes::update_mapping))
+        .route("/api/scada/edges/{edgeId}/opcua/mappings/{mappingId}", delete(scada_opcua_routes::delete_mapping))
+        .route("/api/scada/edges/{edgeId}/opcua/browse", post(scada_opcua_routes::browse_remote))
+        .route("/api/scada/edges/{edgeId}/opcua/export", post(scada_opcua_routes::export_backup))
+        .route("/api/scada/edges/{edgeId}/opcua/import", post(scada_opcua_routes::import_tree))
+        // SCADA 编排 v1（定义/发布/执行/记录）
+        .route("/api/scada/orchestrations", get(scada_orchestration_routes::list_orchestrations))
+        .route("/api/scada/orchestrations", post(scada_orchestration_routes::create_orchestration))
+        .route("/api/scada/orchestrations/runs", get(scada_orchestration_routes::list_runs))
+        .route("/api/scada/orchestrations/runs/{taskId}", get(scada_orchestration_routes::get_run))
+        .route("/api/scada/orchestrations/runs/{taskId}/cancel", post(scada_orchestration_routes::cancel_run))
+        .route("/api/scada/orchestrations/{id}", get(scada_orchestration_routes::get_orchestration))
+        .route("/api/scada/orchestrations/{id}", put(scada_orchestration_routes::update_orchestration))
+        .route("/api/scada/orchestrations/{id}", delete(scada_orchestration_routes::delete_orchestration))
+        .route("/api/scada/orchestrations/{id}/publish", post(scada_orchestration_routes::publish_orchestration))
+        .route("/api/scada/orchestrations/{id}/versions", get(scada_orchestration_routes::list_versions))
+        .route("/api/scada/orchestrations/{id}/rollback", post(scada_orchestration_routes::rollback_orchestration))
+        .route("/api/scada/orchestrations/{id}/execute", post(scada_orchestration_routes::execute_orchestration))
+        // SCADA 反向控制（四道闸门 + EdgeCtrl points/write + 审计）
+        .route("/api/scada/actions", post(scada_control_routes::create_action))
+        .route("/api/scada/actions", get(scada_control_routes::list_actions))
+.route("/api/scada/alarms", get(scada_alarm_routes::list_alarms))
+        .route("/api/scada/channels", get(scada_routes::list_channels))
+        .route("/api/scada/channels", post(scada_routes::create_channel))
+        .route("/api/scada/channels/{id}", get(scada_routes::get_channel))
+        .route("/api/scada/channels/{id}", put(scada_routes::update_channel))
+        .route("/api/scada/channels/{id}", delete(scada_routes::delete_channel))
+        .route("/api/scada/devices", get(scada_routes::list_devices))
+        .route("/api/scada/devices", post(scada_routes::create_device))
+        .route("/api/scada/devices/{id}", get(scada_routes::get_device))
+        .route("/api/scada/devices/{id}", put(scada_routes::update_device))
+        .route("/api/scada/devices/{id}", delete(scada_routes::delete_device))
+        .route("/api/scada/devices/{deviceId}/points", get(scada_routes::list_points))
+        .route("/api/scada/points", post(scada_routes::create_point))
+        .route("/api/scada/points/live", get(scada_ingest_routes::point_live))
+        .route("/api/scada/points/{id}", get(scada_routes::get_point))
+        .route("/api/scada/points/{id}", put(scada_routes::update_point))
+        .route("/api/scada/points/{id}", delete(scada_routes::delete_point))
         // 容器日志 / 性能（只读）；终端开会话与 WS 需要票据状态，在 build_router 里单独装配
         .route(
             "/api/ops/connections/{connectionId}/containers/{container}/logs",
@@ -1205,6 +1373,48 @@ mod tests {
         assert!(msg.contains("pkill -f target/debug/assets-server"), "{}", msg);
         assert!(msg.contains("[api] port"), "{}", msg);
         assert!(msg.contains("ASSETS_CONFIG_DIR"), "{}", msg);
+    }
+
+    // ===== 监听地址解析（API_BIND / API_PORT）=====
+
+    #[test]
+    fn resolve_listen_addr_defaults_to_all_interfaces_3001() {
+        let addr = resolve_listen_addr(None, None).expect("缺省应可解析");
+        assert_eq!(addr.to_string(), "0.0.0.0:3001");
+    }
+
+    #[test]
+    fn resolve_listen_addr_honours_bind_and_port() {
+        let addr = resolve_listen_addr(Some("127.0.0.1"), Some("3002")).expect("应可解析");
+        assert_eq!(addr.to_string(), "127.0.0.1:3002");
+    }
+
+    #[test]
+    fn resolve_listen_addr_bad_port_falls_back_to_3001() {
+        // 与历史行为一致：端口不可解析时回落 3001，而不是把服务拦在启动阶段
+        let addr = resolve_listen_addr(Some("127.0.0.1"), Some("not-a-port")).expect("应可解析");
+        assert_eq!(addr.port(), 3001);
+        // 空串等价于未配置
+        assert_eq!(
+            resolve_listen_addr(None, Some(""))
+                .expect("应可解析")
+                .port(),
+            3001
+        );
+        // 空 bind 等价于未配置（回落 0.0.0.0）
+        assert_eq!(
+            resolve_listen_addr(Some(""), Some("3001"))
+                .expect("应可解析")
+                .to_string(),
+            "0.0.0.0:3001"
+        );
+    }
+
+    #[test]
+    fn resolve_listen_addr_invalid_bind_is_rejected() {
+        let err = resolve_listen_addr(Some("999.999.999.999"), Some("3001"))
+            .expect_err("非法网卡地址必须报错");
+        assert!(err.to_string().contains("API_BIND/API_PORT 非法"), "{}", err);
     }
 
     #[test]

@@ -14,8 +14,9 @@
 //!    `database::with_schema(entry.schema, ...)` 显式还原租户上下文；
 //! 4. **只读不是服务端强制**：`view_only` 只回传给前端（字节透明，服务端无法区分方向）。
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use database::models::OpsDesktopTarget;
@@ -37,6 +38,19 @@ const DEFAULT_MAX_SESSIONS_PER_USER: usize = 2;
 const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 900;
 /// 默认连接超时（秒）
 const DEFAULT_CONNECT_TIMEOUT_SECS: u32 = 10;
+/// 默认一次性票据有效期（秒）；`DESKTOP_TICKET_TTL_SECS` 可覆盖（与 api 层 `desktop_ticket` 同键）
+const DEFAULT_TICKET_TTL_SECS: u64 = 60;
+/// 陈旧「未连上」会话的回收宽限期下限（秒）
+const STALE_OPEN_GRACE_SECS: u64 = 120;
+/// 陈旧会话回收任务扫描间隔（秒），与 ssh / sandbox 的空闲回收同频
+const REAPER_INTERVAL_SECS: u64 = 30;
+/// 关闭原因：票据过期仍未连上（打开会话后浏览器没建 WS / 建 WS 前就关了页签）
+pub const REASON_TICKET_EXPIRED: &str = "ticket_expired";
+/// 关闭原因：WS 升级前上游建连失败（目标机 / Devolutions Gateway 连不上，HTTP 502）
+///
+/// 取值对齐表注释里的枚举（`client_closed / target_closed / idle_timeout / forced / error`）；
+/// 有 `error` 字段时 `finalize_session_row` 会把 `state` 写成 `failed`。
+pub const REASON_UPSTREAM_FAILED: &str = "error";
 
 // ======================== 配置 ========================
 
@@ -353,17 +367,21 @@ fn normalize_target_input(input: &mut DesktopTargetInput) {
 }
 
 fn validate_target_input(input: &DesktopTargetInput) -> Result<DesktopProtocol, String> {
-    if input.name.is_empty() {
+    // 用 trim 后的值判定：`normalize_target_input` 只清首尾空白，而"纯空白"必须
+    // 在这里就判空（否则 `"  "` 会跳过空值检查一路落到连接阶段才失败）
+    let name = input.name.trim();
+    let host = input.host.trim();
+    if name.is_empty() {
         return Err("目标别名不能为空".to_string());
     }
-    if input.name.chars().count() > 100 {
+    if name.chars().count() > 100 {
         return Err("目标别名不能超过 100 个字符".to_string());
     }
     let protocol = DesktopProtocol::parse(&input.protocol).map_err(|err| err.to_string())?;
-    if input.host.is_empty() {
+    if host.is_empty() {
         return Err("目标地址不能为空".to_string());
     }
-    if input.host.contains("://") || input.host.contains('/') {
+    if host.contains("://") || host.contains('/') {
         return Err("目标地址只填主机名或 IP，不要带 scheme 或路径".to_string());
     }
     let port = input.port.unwrap_or_else(|| protocol.default_port());
@@ -703,6 +721,13 @@ struct SessionEntry {
     bytes_in: Arc<AtomicU64>,
     /// 目标机 → 客户端 字节计数
     bytes_out: Arc<AtomicU64>,
+    /// 是否已有 WS 连上来（`attach_session` 置真）。
+    ///
+    /// 只有 `attached == false` 的条目才可能被「票据过期回收」摘掉：一旦连上，
+    /// 生命周期就交给泵里的空闲计时器（`desktop_relay::pump`），这里不再插手。
+    attached: AtomicBool,
+    /// 开会话时刻（陈旧判定用；与 DB 的 `started_at` 同源但不依赖数据库时钟）
+    opened_at: Instant,
 }
 
 fn hub() -> &'static DashMap<i64, Arc<SessionEntry>> {
@@ -739,11 +764,19 @@ pub async fn open_session(
     if !is_enabled() {
         return Err("远程桌面功能未启用（OPS_DESKTOP_ENABLED=false）".to_string());
     }
+    // 先把「票据过期仍未连上」的陈旧会话回收掉，避免它们白占并发配额（配额按 hub 条目数算）
+    reap_stale_sessions().await;
     let row = load_target_row(target_id).await?;
     if row.enabled == 0 {
         return Err(format!("目标「{}」已停用", row.target_name));
     }
     let protocol = DesktopProtocol::parse(&row.protocol).map_err(|err| err.to_string())?;
+    // RDP 必须挂 Devolutions Gateway（拓扑 B，§9.3.3）：网关没配就别建会话，
+    // 否则浏览器会先拿到票据、连上 WS，再撞「代理连接失败」白等一次握手（§9.3.2 E）。
+    // VNC 不受影响：它本来就是平台里的裸 TCP 字节泵，不需要网关。
+    if protocol == DesktopProtocol::Rdp && !super::desktop_gateway::is_configured() {
+        return Err(super::desktop_gateway::UNCONFIGURED.to_string());
+    }
 
     let user_limit = config().max_sessions_per_user;
     let active = session_count_for_user(user_id);
@@ -779,6 +812,8 @@ pub async fn open_session(
         cancel: Arc::new(Notify::new()),
         bytes_in: Arc::new(AtomicU64::new(0)),
         bytes_out: Arc::new(AtomicU64::new(0)),
+        attached: AtomicBool::new(false),
+        opened_at: Instant::now(),
     });
     hub().insert(session_id, entry);
     info!(session_id, target_id, protocol = protocol.as_str(), "远程桌面会话已创建");
@@ -817,6 +852,7 @@ pub async fn attach_session(
     if entry.protocol.as_str() != protocol {
         return Err("会话与票据绑定的协议不一致".to_string());
     }
+    entry.attached.store(true, Ordering::Relaxed);
     mark_session_active(session_id).await;
     mark_target_connected(entry.target_id);
     Ok(DesktopSessionHandle {
@@ -844,6 +880,76 @@ pub async fn close_session(session_id: i64, user_id: i64, _reason: &str) -> Resu
         // 幂等：已经关闭 / 从未连上，直接视为成功
         None => Ok(()),
     }
+}
+
+/// 陈旧阈值：票据有效期 ×2，且不低于 [`STALE_OPEN_GRACE_SECS`]
+///
+/// 为什么按票据算：`open_session` 之后浏览器只有票据有效期内才可能连上 WS；
+/// 过了这个窗口还没连上，这条 `opening` 会话永远不会被 attach，留着只会白占
+/// 「单用户 / 单目标并发配额」（配额就是按 hub 条目数的）。
+fn stale_after() -> Duration {
+    let ttl = env_parse::<u64>("DESKTOP_TICKET_TTL_SECS")
+        .filter(|value| *value > 0)
+        .unwrap_or(DEFAULT_TICKET_TTL_SECS);
+    Duration::from_secs(ttl.saturating_mul(2).max(STALE_OPEN_GRACE_SECS))
+}
+
+/// 是否属于「票据过期仍未连上」的陈旧会话
+fn is_stale_opening(attached: bool, opened_for: Duration, stale_after: Duration) -> bool {
+    !attached && opened_for >= stale_after
+}
+
+/// 回收一轮：摘掉票据过期仍未连上的会话条目，并把审计行收尾（`ticket_expired`）
+///
+/// 已连上的会话（`attached`）一律不碰：它们的空闲回收在 `desktop_relay::pump` 里按
+/// 「最后一次 WS 帧」判定，两处职责不重叠。
+pub async fn reap_stale_sessions() {
+    let stale_after = stale_after();
+    let candidates: Vec<(i64, String)> = hub()
+        .iter()
+        .filter(|entry| {
+            is_stale_opening(
+                entry.attached.load(Ordering::Relaxed),
+                entry.opened_at.elapsed(),
+                stale_after,
+            )
+        })
+        .map(|entry| (*entry.key(), entry.schema.clone()))
+        .collect();
+
+    for (session_id, schema) in candidates {
+        // 先摘条目（幂等：并发回收时只有一个 remove 会拿到 Some）
+        if hub().remove(&session_id).is_none() {
+            continue;
+        }
+        let audit = database::with_schema(schema, async move {
+            finalize_session_row(session_id, 0, 0, REASON_TICKET_EXPIRED, None).await
+        })
+        .await;
+        match audit {
+            Ok(()) => info!(session_id, "远程桌面会话票据过期仍未连上，已回收配额"),
+            Err(err) => warn!(session_id, error = %err, "远程桌面陈旧会话写审计失败"),
+        }
+    }
+}
+
+/// 启动陈旧会话回收任务（进程内只启动一次，与 ssh / sandbox 的装配方式一致）
+pub fn spawn_idle_reaper() {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tokio::spawn(async move {
+        let interval = Duration::from_secs(REAPER_INTERVAL_SECS);
+        loop {
+            tokio::time::sleep(interval).await;
+            reap_stale_sessions().await;
+        }
+    });
+    info!(
+        interval_secs = REAPER_INTERVAL_SECS,
+        "远程桌面陈旧会话回收任务已启动"
+    );
 }
 
 /// 为已打开的会话建立到目标机的 TCP 连接（api 层升级 WS 后调用一次）
@@ -904,6 +1010,47 @@ pub async fn finish_session(session_id: i64, reason: &str, error: Option<String>
     if let Err(err) = audit {
         warn!(session_id, error = %err, "写远程桌面会话审计失败");
     }
+}
+
+/// WS 升级前上游建连失败（目标机连不上 / Devolutions Gateway 连不上）时的收尾
+///
+/// 为什么必须在 502 之前调用：`attach_session` 已把 hub 条目置 `attached=true`、把审计行
+/// 写成 `active`。若就这么返回 502，条目会一直留在 hub 里**永久占用并发配额**
+/// （`reap_stale_sessions` 只回收「未 attach 的 `opening`」，已 attach 的不碰），审计行也停在
+/// `active` 永不收尾 —— 2026-12-26 实机 e2e 抓到过：网关停掉后那次 502 留下一行
+/// `rdp / active / bytes 0`。
+///
+/// 收尾动作：目标 `last_error` 记下原因（与 `open_stream` 同口径）+ `finish_session`
+/// （摘条目 + `state=failed` / `close_reason=error`）。
+pub async fn fail_before_upgrade(session_id: i64, error: String) {
+    let entry = hub()
+        .get(&session_id)
+        .map(|item| (item.target_id, item.schema.clone()));
+    if let Some((target_id, schema)) = entry {
+        // 与 `finish_session` 同理：WS 路由没有 auth 中间件，线程本地 schema 不可靠，
+        // 必须用开会话时快照下来的租户 schema 还原上下文再写 last_error
+        let message = error.clone();
+        let _ = database::with_schema(schema, async move {
+            let Ok(pool) = database::get_write_pool() else {
+                return Ok::<(), String>(());
+            };
+            let p = database::schema_prefix();
+            let sql = format!(
+                "UPDATE {p}ops_desktop_target SET last_error = $1, updated_at = NOW() WHERE id = $2"
+            );
+            if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(&message)
+                .bind(target_id)
+                .execute(&pool)
+                .await
+            {
+                warn!(target_id, error = %err, "更新远程桌面目标 last_error 失败");
+            }
+            Ok(())
+        })
+        .await;
+    }
+    finish_session(session_id, REASON_UPSTREAM_FAILED, Some(error)).await;
 }
 
 /// 会话列表（`include_all=false` 只看自己的）
@@ -1047,8 +1194,8 @@ mod tests {
     use database::models::OpsDesktopTarget;
 
     use super::{
-        DesktopTargetInput, clamp_timeout_secs, decrypt_password, normalize_target_input,
-        probe_view, target_to_view, validate_target_input,
+        DesktopTargetInput, clamp_timeout_secs, decrypt_password, is_stale_opening,
+        normalize_target_input, probe_view, stale_after, target_to_view, validate_target_input,
     };
     use remote_desktop::DesktopProtocol;
 
@@ -1183,6 +1330,23 @@ mod tests {
         assert_eq!(view.detected.as_deref(), Some("vnc"));
         assert_eq!(view.latency_ms, 12);
         assert_eq!(view.addr, "10.20.1.31:5900");
+    }
+
+    #[test]
+    fn stale_opening_needs_no_attach_and_elapsed_grace() {
+        let stale = std::time::Duration::from_secs(120);
+        // 已连上：再久也不算陈旧（空闲回收交给 `desktop_relay::pump`）
+        assert!(!is_stale_opening(true, std::time::Duration::from_secs(10_000), stale));
+        // 未连上但仍在宽限期内：不动
+        assert!(!is_stale_opening(false, std::time::Duration::from_secs(119), stale));
+        // 未连上且正好到阈值：回收
+        assert!(is_stale_opening(false, std::time::Duration::from_secs(120), stale));
+    }
+
+    #[test]
+    fn stale_after_keeps_grace_floor() {
+        // 票据 TTL 默认 60s ⇒ 2×60 = 120s，不低于宽限期下限
+        assert!(stale_after() >= std::time::Duration::from_secs(120));
     }
 }
 // __TAIL__

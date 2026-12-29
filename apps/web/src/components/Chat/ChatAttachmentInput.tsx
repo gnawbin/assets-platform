@@ -2,11 +2,11 @@
 /**
  * 聊天附件输入组件
  *
- * 支持多附件：图片（base64 即时预览）、PDF / Word / Excel / 纯文本（S3 分片上传，显示进度）。
- * 限制：单条消息 ≤ 5 个附件，其中图片 ≤ 5 张、单张图片 ≤ 10MB。
+ * 支持多附件：图片（base64 即时预览）、视频 / 音频 / PDF / Word / Excel / 纯文本
+ * （S3 分片上传，显示进度）。限制：单条消息 ≤ 5 个附件，其中图片 ≤ 5 张、单张图片 ≤ 10MB。
  *
- * ⚠️ 音视频解析（ASR / 抽帧）尚未实现：UI 直接拦截视频/音频文件并给出提示，
- *    避免上传成功后在后端解析阶段才报错。
+ * 音视频由后端进程内解析（`crates/parser`：ffmpeg 抽帧 + SenseVoice 转写），
+ * 关键帧回传后作为图片内容块交给视觉模型；解析失败不会阻断整条消息。
  */
 import React, {
     useRef, useState, useCallback, useEffect, forwardRef, useImperativeHandle,
@@ -24,9 +24,12 @@ import { useChunkedUpload } from '@/hooks/useChunkedUpload';
 const MAX_ATTACHMENTS = 5;
 const MAX_IMAGES = 5;
 const MAX_IMAGE_SIZE = 10 * 1024 * 1024; // 10MB
-const ACCEPT = 'image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt,.md,.csv,.json,.log';
-/** 解析后端不支持音视频（无 ASR / 抽帧），前端直接拦截 */
-const AUDIO_VIDEO_EXTS = ['mp4', 'avi', 'mov', 'mkv', 'wmv', 'flv', 'mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'];
+const ACCEPT =
+    'image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.txt,.md,.csv,.json,.log,' +
+    '.mp4,.avi,.mov,.mkv,.wmv,.flv,.mp3,.wav,.ogg,.flac,.m4a,.aac';
+/** 浏览器给不出 MIME 时按扩展名归类（Windows 上 mkv / flac 等常见空 MIME） */
+const VIDEO_EXTS = ['mp4', 'avi', 'mov', 'mkv', 'wmv', 'flv'];
+const AUDIO_EXTS = ['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'];
 
 export interface PendingAttachment {
     id: string;
@@ -64,6 +67,8 @@ function typeOfFile(file: File): PendingAttachment['type'] {
     if (file.type.startsWith('video/')) return 'video';
     if (file.type.startsWith('audio/')) return 'audio';
     const ext = extOf(file.name);
+    if (VIDEO_EXTS.includes(ext)) return 'video';
+    if (AUDIO_EXTS.includes(ext)) return 'audio';
     if (['pdf', 'doc', 'docx', 'txt', 'md'].includes(ext)) return 'document';
     return 'document';
 }
@@ -162,17 +167,6 @@ export const ChatAttachmentInput = forwardRef<ChatAttachmentInputHandle, ChatAtt
 
             Array.from(files).forEach((file) => {
                 const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-                // 音视频解析未实现（无 ASR / 抽帧）：在选文件阶段就拒绝，避免上传后才失败
-                const ext = extOf(file.name);
-                const isAudioVideo =
-                    file.type.startsWith('video/') ||
-                    file.type.startsWith('audio/') ||
-                    AUDIO_VIDEO_EXTS.includes(ext);
-                if (isAudioVideo) {
-                    alert(`暂不支持音视频解析：${file.name}`);
-                    return;
-                }
 
                 const type = typeOfFile(file);
 

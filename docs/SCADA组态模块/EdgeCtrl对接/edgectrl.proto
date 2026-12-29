@@ -1,0 +1,114 @@
+// EdgeCtrl 可选 gRPC 契约草案（大数据量/流式场景）
+// 状态：契约草案；EdgeCtrl ENABLE_GRPC 默认关闭，HTTP 保持基线与回退。
+// 关联文档：./数据库表结构对齐与同步契约.md §9.5
+syntax = "proto3";
+package edgectrl.v1;
+
+message BrowseRemoteRequest {
+  string endpoint = 1;
+  string parent_node_id = 2;
+  int32 max_depth = 3;
+  int32 limit = 4;
+  string cursor = 5;
+  string request_id = 6;
+}
+
+message BrowseNode {
+  string node_id = 1;
+  string parent_node_id = 2;
+  string browse_name = 3;
+  string display_name = 4;
+  string node_class = 5;
+  string data_type = 6;
+  string next_cursor = 7;
+}
+
+message GetTreeRequest {
+  string parent_id = 1;
+  int32 depth = 2;
+  string request_id = 3;
+}
+
+message OpcUaNode {
+  int64 id = 1;
+  int64 parent_id = 2;
+  string browse_name = 3;
+  string display_name = 4;
+  string node_class = 5;
+  string data_type = 6;
+  string description = 7;
+  string mapped_point_external_id = 8;
+  string mapping_id = 9;
+  string direction = 10;
+  int64 revision = 11;
+  bool mapping_invalidated = 12;
+}
+
+message OpcUaTree {
+  repeated OpcUaNode nodes = 1;
+  string checksum = 2;
+  int64 generated_at_ms = 3;
+}
+
+message ExportTreeRequest { string request_id = 1; }
+message TreeChunk {
+  string request_id = 1;
+  bytes payload = 2;
+  string checksum = 3;
+  bool last = 4;
+}
+message ImportTreeResponse {
+  bool ok = 1;
+  string message = 2;
+  string checksum = 3;
+}
+
+message ReadValuesRequest {
+  repeated string node_ids = 1;
+  repeated string point_external_ids = 2;
+  string request_id = 3;
+}
+message PointValue {
+  string point_external_id = 1;
+  string node_id = 2;
+  string value = 3;
+  string raw = 4;
+  string quality = 5;
+  int64 ts_ms = 6;
+}
+message ReadValuesResponse { repeated PointValue values = 1; }
+
+message SubscribeRequest {
+  repeated string point_external_ids = 1;
+  repeated string node_ids = 2;
+}
+
+message QueryHistoryRequest {
+  string point_external_id = 1;
+  int64 from_ms = 2;
+  int64 to_ms = 3;
+  int32 limit = 4;
+  string cursor = 5;
+  string request_id = 6;
+}
+message HistoryPoint {
+  string point_external_id = 1;
+  string value = 2;
+  string raw = 3;
+  string quality = 4;
+  int64 ts_ms = 5;
+  string next_cursor = 6;
+}
+
+service OpcUaService {
+  rpc BrowseRemote(BrowseRemoteRequest) returns (stream BrowseNode);
+  rpc GetTree(GetTreeRequest) returns (OpcUaTree);
+  rpc ExportTree(ExportTreeRequest) returns (stream TreeChunk);
+  rpc ImportTree(stream TreeChunk) returns (ImportTreeResponse);
+  rpc ReadValues(ReadValuesRequest) returns (ReadValuesResponse);
+  rpc StreamValues(stream SubscribeRequest) returns (stream PointValue);
+}
+
+service DataService {
+  rpc QueryHistory(QueryHistoryRequest) returns (stream HistoryPoint);
+}

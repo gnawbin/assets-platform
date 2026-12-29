@@ -73,6 +73,17 @@ export default function DesktopPage() {
     const [form, setForm] = useState<DesktopTargetInput>(EMPTY_FORM);
     const [pwdOpen, setPwdOpen] = useState(false);
     const [pwd, setPwd] = useState('');
+    /** RDP 登录凭据弹框（平台不保存 RDP 凭证，见实施方案 §10.3） */
+    const [rdpCredOpen, setRdpCredOpen] = useState(false);
+    const [rdpUser, setRdpUser] = useState('');
+    const [rdpPwd, setRdpPwd] = useState('');
+    const [rdpDomain, setRdpDomain] = useState('');
+    /** 当前会话用到的 RDP 凭据：只存在本页内存，断开即清空 */
+    const [sessionCreds, setSessionCreds] = useState<{
+        username: string;
+        password: string;
+        domain: string;
+    } | null>(null);
     const refresh = useCallback(async () => {
         setLoading(true);
         try {
@@ -109,34 +120,60 @@ export default function DesktopPage() {
         setSession(null);
         setWsUrl('');
         setStatus('');
+        setSessionCreds(null);
         if (current) {
             // 幂等：服务端在 WS 断开时同样会收尾审计
             await closeDesktopSession(current.session_id).catch(() => undefined);
         }
     }, [session]);
 
-    const doOpen = useCallback(async (target: DesktopTargetView, password?: string) => {
-        setBusy(true);
-        try {
-            const opened = await openDesktopSession(target.id);
-            setSelected(target);
-            setSession({ ...opened, vnc_password: opened.vnc_password ?? password ?? null });
-            setWsUrl(buildDesktopWsUrl(opened.session_id, opened.ticket));
-            setStatus('connecting');
-        } catch (err) {
-            notifications.show({
-                color: 'red',
-                title: '打开会话失败',
-                message: (err as Error)?.message ?? '请稍后重试',
-            });
-        } finally {
-            setBusy(false);
-        }
-    }, []);
+    /** 开会话（`vncPassword` = 用户临时输入的 VNC 密码；`rdp` = RDP 登录凭据） */
+    const doOpen = useCallback(
+        async (
+            target: DesktopTargetView,
+            input?: {
+                vncPassword?: string;
+                rdp?: { username: string; password: string; domain?: string };
+            }
+        ) => {
+            setBusy(true);
+            try {
+                const opened = await openDesktopSession(target.id);
+                setSelected(target);
+                setSession({ ...opened, vnc_password: opened.vnc_password ?? input?.vncPassword ?? null });
+                setSessionCreds(
+                    opened.protocol === 'rdp' && input?.rdp
+                        ? {
+                              username: input.rdp.username,
+                              password: input.rdp.password,
+                              domain: input.rdp.domain ?? '',
+                          }
+                        : null
+                );
+                setWsUrl(buildDesktopWsUrl(opened.session_id, opened.ticket));
+                setStatus('connecting');
+            } catch (err) {
+                notifications.show({
+                    color: 'red',
+                    title: '打开会话失败',
+                    message: (err as Error)?.message ?? '请稍后重试',
+                });
+            } finally {
+                setBusy(false);
+            }
+        },
+        []
+    );
 
     const connect = useCallback(
         async (target: DesktopTargetView) => {
             await disconnect();
+            if (target.protocol === 'rdp') {
+                // RDP 必填登录凭据：平台不存（§10.3），每次由用户输入（保留上次输入便于重连）
+                setSelected(target);
+                setRdpCredOpen(true);
+                return;
+            }
             if (target.protocol === 'vnc' && !target.has_credential) {
                 setSelected(target);
                 setPwd('');
@@ -391,7 +428,13 @@ export default function DesktopPage() {
                                 wsUrl={wsUrl}
                                 protocol={session.protocol}
                                 viewOnly={session.view_only}
+                                host={session.host}
+                                port={session.port}
                                 vncPassword={session.vnc_password ?? null}
+                                rdpUsername={sessionCreds?.username ?? null}
+                                rdpPassword={sessionCreds?.password ?? null}
+                                rdpDomain={sessionCreds?.domain ?? null}
+                                rdpAuthToken={session.rdp_auth_token ?? null}
                                 onStatus={setStatus}
                             />
                         ) : (
@@ -554,7 +597,58 @@ export default function DesktopPage() {
                             onClick={() => {
                                 const target = selected;
                                 setPwdOpen(false);
-                                if (target) void doOpen(target, pwd || undefined);
+                                if (target) void doOpen(target, { vncPassword: pwd || undefined });
+                            }}
+                        >
+                            连接
+                        </Button>
+                    </Group>
+                </Stack>
+            </Modal>
+            <Modal
+                opened={rdpCredOpen}
+                onClose={() => setRdpCredOpen(false)}
+                title="输入 RDP 登录凭据"
+                size="sm"
+            >
+                <Stack gap="sm">
+                    <Text size="xs" c="dimmed">
+                        平台不保存 RDP 凭证（实施方案 §10.3）：用户名 / 密码只留在本页内存，随会话结束丢弃，
+                        不落库、不进日志、不经后端转发。
+                    </Text>
+                    <TextInput
+                        label="用户名"
+                        required
+                        value={rdpUser}
+                        onChange={(event) => setRdpUser(event.currentTarget.value)}
+                        data-autofocus
+                    />
+                    <PasswordInput
+                        label="密码"
+                        required
+                        value={rdpPwd}
+                        onChange={(event) => setRdpPwd(event.currentTarget.value)}
+                    />
+                    <TextInput
+                        label="域（可选）"
+                        value={rdpDomain}
+                        onChange={(event) => setRdpDomain(event.currentTarget.value)}
+                    />
+                    <Group justify="flex-end">
+                        <Button variant="default" onClick={() => setRdpCredOpen(false)}>
+                            取消
+                        </Button>
+                        <Button
+                            loading={busy}
+                            disabled={!rdpUser || !rdpPwd}
+                            onClick={() => {
+                                const target = selected;
+                                setRdpCredOpen(false);
+                                if (target) {
+                                    void doOpen(target, {
+                                        rdp: { username: rdpUser, password: rdpPwd, domain: rdpDomain },
+                                    });
+                                }
                             }}
                         >
                             连接

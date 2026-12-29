@@ -47,9 +47,11 @@ impl TaskError {
     /// 宁可多重试几次（`max_attempts` 有上限），也不要把可恢复故障直接判死。
     pub fn from_parse_error(message: impl Into<String>) -> Self {
         /// 已知的确定性错误片段（与 `crates/parser` 的文案对应，见 `parser::parse_file_blocking`）
-        const PERMANENT: [&str; 6] = [
+        const PERMANENT: [&str; 7] = [
             "不支持的文件类型",
             "暂不支持",
+            // 解析环境不可用（ffmpeg / ASR 模型缺失 / ASR 未编入）：重试不会变好，直接判死
+            "解析环境不可用",
             "文件不存在",
             "not supported",
             "invalid",
@@ -126,6 +128,23 @@ mod tests {
                 TaskError::Transient(_)
             ),
             "❌ 未知错误应按可重试处理"
+        );
+        // 解析环境不可用（ffmpeg / ASR 模型缺失）：重试不会变好，必须判死
+        for message in [
+            "解析环境不可用：未找到 ffmpeg（请安装并加入 PATH，或通过 PARSER_FFMPEG_PATH 指定）",
+            "解析环境不可用：ASR 模型未就绪，请配置 PARSER_ASR_MODEL_DIR",
+        ] {
+            assert!(
+                matches!(TaskError::from_parse_error(message), TaskError::Invalid(_)),
+                "❌ 环境不可用错误不应重试：{message}"
+            );
+        }
+        assert!(
+            matches!(
+                TaskError::from_parse_error("解析超时：ffmpeg 超过 1800 秒未结束"),
+                TaskError::Transient(_)
+            ),
+            "❌ 超时属于可重试错误"
         );
     }
 }

@@ -404,9 +404,11 @@ impl ConversationService {
             .map_err(|e| format!("从 S3 下载附件失败: {}", e))?;
 
         // 聊天场景仅解析，不向量化入库；固定走进程内 Rust（crates/parser）
-        let options = parser::ParseOptions::from_json(&serde_json::json!({
+        // work_dir 指向本次会话的临时目录：音视频抽帧落在这里，随 ParseJobDir 一起清理
+        let mut options = parser::ParseOptions::from_json(&serde_json::json!({
             "skip_index": true,
         }));
+        options.work_dir = Some(job_dir.path().to_path_buf());
         let result = parser::parse_file(&local_path, options).await?;
 
         // 在临时目录存活期间把关键帧转成 data URL
@@ -471,18 +473,7 @@ impl ConversationService {
                         "mime": att.mime,
                     }));
                 }
-                "video" | "audio" => {
-                    let kind = if att.r#type == "video" {
-                        "视频"
-                    } else {
-                        "音频"
-                    };
-                    return Err(format!(
-                        "暂不支持{kind}附件解析：{}。请上传 PDF / Word / Excel / 文本文件，或直接发送图片",
-                        att.name
-                    ));
-                }
-                "document" => {
+                "video" | "audio" | "document" => {
                     let url = att
                         .url
                         .clone()

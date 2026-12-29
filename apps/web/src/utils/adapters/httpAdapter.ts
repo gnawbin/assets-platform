@@ -114,6 +114,60 @@ export const COMMAND_ROUTE_MAP: Record<string, RouteMapping> = {
         path: '/api/ops/terminal/sessions/{sessionId}',
     },
 
+    // ======================== SCADA 组态（Phase 1 基础数据） ========================
+    get_scada_edges: { method: 'GET', path: '/api/scada/edges' },
+    get_scada_edge: { method: 'GET', path: '/api/scada/edges/{id}' },
+    create_scada_edge: { method: 'POST', path: '/api/scada/edges' },
+    update_scada_edge: { method: 'PUT', path: '/api/scada/edges/{id}' },
+    delete_scada_edge: { method: 'DELETE', path: '/api/scada/edges/{id}' },
+    test_scada_edge: { method: 'POST', path: '/api/scada/edges/{id}/test' },
+sync_scada_edge: { method: 'POST', path: '/api/scada/edges/{id}/sync' },
+    get_scada_channels: { method: 'GET', path: '/api/scada/channels' },
+    get_scada_channel: { method: 'GET', path: '/api/scada/channels/{id}' },
+    create_scada_channel: { method: 'POST', path: '/api/scada/channels' },
+    update_scada_channel: { method: 'PUT', path: '/api/scada/channels/{id}' },
+    delete_scada_channel: { method: 'DELETE', path: '/api/scada/channels/{id}' },
+    get_scada_devices: { method: 'GET', path: '/api/scada/devices' },
+    get_scada_device: { method: 'GET', path: '/api/scada/devices/{id}' },
+    create_scada_device: { method: 'POST', path: '/api/scada/devices' },
+    update_scada_device: { method: 'PUT', path: '/api/scada/devices/{id}' },
+    delete_scada_device: { method: 'DELETE', path: '/api/scada/devices/{id}' },
+    get_scada_points: { method: 'GET', path: '/api/scada/devices/{deviceId}/points' },
+get_scada_points_live: { method: 'GET', path: '/api/scada/points/live' },
+    get_scada_point: { method: 'GET', path: '/api/scada/points/{id}' },
+    create_scada_point: { method: 'POST', path: '/api/scada/points' },
+    update_scada_point: { method: 'PUT', path: '/api/scada/points/{id}' },
+    delete_scada_point: { method: 'DELETE', path: '/api/scada/points/{id}' },
+    // ======================== SCADA OPC UA 代理 ========================
+    get_scada_opcua_tree: { method: 'GET', path: '/api/scada/edges/{edgeId}/opcua/tree' },
+    create_scada_opcua_node: { method: 'POST', path: '/api/scada/edges/{edgeId}/opcua/nodes' },
+    update_scada_opcua_node: { method: 'PUT', path: '/api/scada/edges/{edgeId}/opcua/nodes/{nodeId}' },
+    delete_scada_opcua_node: { method: 'DELETE', path: '/api/scada/edges/{edgeId}/opcua/nodes/{nodeId}' },
+    get_scada_opcua_mappings: { method: 'GET', path: '/api/scada/edges/{edgeId}/opcua/mappings' },
+    create_scada_opcua_mapping: { method: 'POST', path: '/api/scada/edges/{edgeId}/opcua/mappings' },
+    update_scada_opcua_mapping: { method: 'PUT', path: '/api/scada/edges/{edgeId}/opcua/mappings/{mappingId}' },
+    delete_scada_opcua_mapping: { method: 'DELETE', path: '/api/scada/edges/{edgeId}/opcua/mappings/{mappingId}' },
+    browse_scada_opcua_remote: { method: 'POST', path: '/api/scada/edges/{edgeId}/opcua/browse' },
+    export_scada_opcua_tree: { method: 'POST', path: '/api/scada/edges/{edgeId}/opcua/export' },
+    import_scada_opcua_tree: { method: 'POST', path: '/api/scada/edges/{edgeId}/opcua/import' },
+    // ======================== SCADA 编排 v1 ========================
+    get_scada_orchestrations: { method: 'GET', path: '/api/scada/orchestrations' },
+    get_scada_orchestration: { method: 'GET', path: '/api/scada/orchestrations/{id}' },
+    create_scada_orchestration: { method: 'POST', path: '/api/scada/orchestrations' },
+    update_scada_orchestration: { method: 'PUT', path: '/api/scada/orchestrations/{id}' },
+    delete_scada_orchestration: { method: 'DELETE', path: '/api/scada/orchestrations/{id}' },
+    publish_scada_orchestration: { method: 'POST', path: '/api/scada/orchestrations/{id}/publish' },
+    get_scada_orchestration_versions: { method: 'GET', path: '/api/scada/orchestrations/{id}/versions' },
+    rollback_scada_orchestration: { method: 'POST', path: '/api/scada/orchestrations/{id}/rollback' },
+    execute_scada_orchestration: { method: 'POST', path: '/api/scada/orchestrations/{id}/execute' },
+    get_scada_orchestration_runs: { method: 'GET', path: '/api/scada/orchestrations/runs' },
+    get_scada_orchestration_run: { method: 'GET', path: '/api/scada/orchestrations/runs/{taskId}' },
+    cancel_scada_orchestration_run: { method: 'POST', path: '/api/scada/orchestrations/runs/{taskId}/cancel' },
+    // ======================== SCADA 反向控制 ========================
+    create_scada_action: { method: 'POST', path: '/api/scada/actions' },
+    get_scada_actions: { method: 'GET', path: '/api/scada/actions' },
+get_scada_alarms: { method: 'GET', path: '/api/scada/alarms' },
+
     // ======================== 运维终端（SSH） ========================
     // 注意：WS 通道（/sessions/{sessionId}/ws）走 buildSshWsUrl，不经过本映射表
     get_ssh_targets: { method: 'GET', path: '/api/ops/ssh/targets' },
@@ -273,6 +327,39 @@ export const COMMAND_ROUTE_MAP: Record<string, RouteMapping> = {
     push_parse_task: { method: 'POST', path: '/api/tasks/parse' },
     list_parse_tasks: { method: 'GET', path: '/api/tasks' },
     get_parse_task: { method: 'GET', path: '/api/tasks/{taskId}' },
+
+    // ======================== MCP 资产治理（P1） ========================
+    // {serviceId} / {toolName} 与前端命令参数名逐字一致；执行结果的 arguments 走 body
+    list_mcp_services: { method: 'GET', path: '/api/mcp/services' },
+    create_mcp_service: { method: 'POST', path: '/api/mcp/services' },
+    get_mcp_service: { method: 'GET', path: '/api/mcp/services/{serviceId}' },
+    update_mcp_service: { method: 'PUT', path: '/api/mcp/services/{serviceId}' },
+    delete_mcp_service: { method: 'DELETE', path: '/api/mcp/services/{serviceId}' },
+    test_mcp_service: { method: 'POST', path: '/api/mcp/services/{serviceId}/test' },
+    discover_mcp_tools: { method: 'POST', path: '/api/mcp/services/{serviceId}/discover' },
+    list_mcp_tools: { method: 'GET', path: '/api/mcp/services/{serviceId}/tools' },
+    execute_mcp_tool: {
+        method: 'POST',
+        path: '/api/mcp/services/{serviceId}/tools/{toolName}/execute',
+    },
+    list_mcp_vars: { method: 'GET', path: '/api/mcp/services/{serviceId}/vars' },
+    save_mcp_vars: { method: 'PUT', path: '/api/mcp/services/{serviceId}/vars' },
+    // P2：版本 / 运行
+    list_mcp_versions: { method: 'GET', path: '/api/mcp/services/{serviceId}/versions' },
+    create_mcp_version: { method: 'POST', path: '/api/mcp/services/{serviceId}/versions' },
+    rollback_mcp_version: {
+        method: 'POST',
+        path: '/api/mcp/services/{serviceId}/versions/{versionId}/rollback',
+    },
+    delete_mcp_version: { method: 'DELETE', path: '/api/mcp/versions/{versionId}' },
+    start_mcp_service: { method: 'POST', path: '/api/mcp/services/{serviceId}/start' },
+    stop_mcp_service: { method: 'POST', path: '/api/mcp/services/{serviceId}/stop' },
+    get_mcp_service_logs: { method: 'GET', path: '/api/mcp/services/{serviceId}/logs' },
+    // P3：生成器 / 队列
+    generate_mcp_service: { method: 'POST', path: '/api/mcp/generate' },
+    list_mcp_tasks: { method: 'GET', path: '/api/mcp/tasks' },
+    retry_mcp_task: { method: 'POST', path: '/api/mcp/tasks/{taskId}/retry' },
+    delete_mcp_task: { method: 'DELETE', path: '/api/mcp/tasks/{taskId}' },
 
     // ======================== LLM 厂商 / 模型 / 用户偏好 ========================
     // 厂商响应里的 api_key 一律是脱敏占位符 ******；更新时回传该值表示「不修改」

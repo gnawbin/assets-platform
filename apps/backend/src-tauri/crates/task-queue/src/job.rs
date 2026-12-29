@@ -278,6 +278,91 @@ impl VectorizeTask {
     }
 }
 
+/// MCP 生成队列（P3）
+pub const QUEUE_MCP_GENERATE: &str = "mcp-generate";
+
+/// MCP 生成任务：调模型 → 三道校验 → OSS 归档 → 启动（`MCP_RUNTIME_MODE=local` 时）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpGenerateTask {
+    /// 租户 schema（必须由服务端从鉴权上下文写入）
+    pub tenant: String,
+    /// 服务名（租户内唯一，作为 OSS 目录）
+    pub service_name: String,
+    /// 展示名
+    #[serde(default)]
+    pub display_name: String,
+    /// 本机监听端口（0 表示自动分配）
+    #[serde(default)]
+    pub port: u16,
+    /// 业务需求（用户补充）
+    pub requirement: String,
+    /// 修改现有服务时的基础版本（新建为 None）
+    #[serde(default)]
+    pub base_version_id: Option<i64>,
+    /// 指定模型（`llm_model.model_code`；None 表示用默认 chat 模型）
+    #[serde(default)]
+    pub model: Option<String>,
+    /// 任务 id（生产者生成，同时作为 apalis 任务 id）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    /// 关联 `mcp_service.id`（新建时 worker 内生成并回写）
+    #[serde(default)]
+    pub ref_id: Option<i64>,
+    /// 调用链追踪 id
+    #[serde(default)]
+    pub trace_id: Option<String>,
+    /// 契约版本
+    #[serde(default = "default_version")]
+    pub version: u8,
+}
+
+impl McpGenerateTask {
+    /// 队列名（固定 [`QUEUE_MCP_GENERATE`]）
+    #[must_use]
+    pub const fn queue(&self) -> &'static str {
+        QUEUE_MCP_GENERATE
+    }
+
+    /// 幂等键（同一 task_id 重放不重复执行）
+    #[must_use]
+    pub fn idempotency_key(&self) -> String {
+        format!(
+            "mcp-generate:{}:{}",
+            self.tenant,
+            self.task_id.as_deref().unwrap_or("-")
+        )
+    }
+
+    /// 入队前校验
+    pub fn validate(&self) -> Result<(), TaskError> {
+        if self.tenant.trim().is_empty() {
+            return Err(TaskError::Invalid("tenant 为空".to_string()));
+        }
+        let name = self.service_name.trim();
+        if name.is_empty() {
+            return Err(TaskError::Invalid("服务名不能为空".to_string()));
+        }
+        if name.chars().count() > 128 {
+            return Err(TaskError::Invalid("服务名不能超过 128 个字符".to_string()));
+        }
+        if !name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+        {
+            return Err(TaskError::Invalid(
+                "服务名只允许字母、数字、`-`、`_`、`.`".to_string(),
+            ));
+        }
+        if self.requirement.trim().is_empty() {
+            return Err(TaskError::Invalid("业务需求不能为空".to_string()));
+        }
+        if self.requirement.chars().count() > 8000 {
+            return Err(TaskError::Invalid("业务需求不能超过 8000 字".to_string()));
+        }
+        Ok(())
+    }
+}
+
 /// 存储引用校验：禁止空值、路径穿越与不受支持的形式
 fn validate_storage_url(url: &str) -> Result<(), TaskError> {
     let url = url.trim();
@@ -426,5 +511,40 @@ mod tests {
             ..task
         };
         assert!(matches!(empty.validate(), Err(TaskError::Invalid(_))));
+    }
+
+    #[test]
+    fn test_mcp_generate_task_contract() {
+        let task = McpGenerateTask {
+            tenant: "tenant_a".to_string(),
+            service_name: "tower-mcp".to_string(),
+            display_name: "Tower".to_string(),
+            port: 0,
+            requirement: "查询 Tower 作业状态".to_string(),
+            base_version_id: None,
+            model: None,
+            task_id: Some("t-1".to_string()),
+            ref_id: None,
+            trace_id: None,
+            version: CONTRACT_VERSION,
+        };
+        assert_eq!(task.queue(), QUEUE_MCP_GENERATE);
+        assert_eq!(task.idempotency_key(), "mcp-generate:tenant_a:t-1");
+        assert!(task.validate().is_ok());
+
+        let bad_name = McpGenerateTask {
+            service_name: "bad name".to_string(),
+            ..task.clone()
+        };
+        assert!(matches!(bad_name.validate(), Err(TaskError::Invalid(_))));
+
+        let empty_requirement = McpGenerateTask {
+            requirement: "   ".to_string(),
+            ..task
+        };
+        assert!(matches!(
+            empty_requirement.validate(),
+            Err(TaskError::Invalid(_))
+        ));
     }
 }

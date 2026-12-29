@@ -393,7 +393,11 @@ pub async fn insert_hardware_asset(
     let pool = database::get_write_pool().map_err(|e| format!("获取数据库连接失败: {}", e))?;
     let asset_id = next_id() as i64;
     let hard_id = next_id() as i64;
-    let asset_no = format!("{}", next_id());
+    // 资产编号按 doc_numbering_rule（biz_type = 'asset'）的规则生成：
+    // 前缀 / 日期格式 / 日期位置 / 流水号位数 / 分隔符 / 重置方式全部取自规则表，此处不硬编码
+    let asset_no = crate::numbering_service::generate_number("asset")
+        .await
+        .map_err(|e| format!("生成资产编号失败: {}", e))?;
     let prefix = database::schema_prefix();
 
     info!(
@@ -696,7 +700,10 @@ pub async fn insert_intangible_asset(
     let pool = database::get_write_pool().map_err(|e| format!("获取数据库连接失败: {}", e))?;
     let asset_id = next_id() as i64;
     let intangible_id = next_id() as i64;
-    let asset_no = format!("{}", next_id());
+    // 资产编号按 doc_numbering_rule（biz_type = 'asset'）的规则生成（与固定资产共用同一条流水序列）
+    let asset_no = crate::numbering_service::generate_number("asset")
+        .await
+        .map_err(|e| format!("生成资产编号失败: {}", e))?;
     let prefix = database::schema_prefix();
 
     info!(

@@ -20,13 +20,20 @@ llm-openai.workspace = true
 # 文档解析（进程内 Rust：pdf / office / 纯文本），实现见 crates/parser
 async-trait.workspace = true
 base64.workspace = true
+# MCP 资产治理：协议客户端（JSON-RPC over HTTP）与固定规范
+mcp.workspace = true
+edgectrl-client.workspace = true
+rust_decimal.workspace = true
 chrono.workspace = true
 # API Key 校验结果 / last_used_at 节流的进程内缓存（设计文档 §6.8）
 dashmap.workspace = true
 # 流式事件消费（LLMRouter::chat_stream 返回 ChatStream）
 futures.workspace = true
 jsonwebtoken.workspace = true
-parser.workspace = true
+# 音视频解析（ffmpeg 抽帧 / 元数据 + SenseVoice 语音转写）：本 crate 一次性打开 media / asr 特性，
+# api 与 tauri 层共享。asr 构建期需 sherpa-onnx 预编译库（shared 包 24MB），受限网络请按
+# docs/知识库模块/音视频解析（Rust进程内）实现方案.md §3 预置缓存；退回 ["media"] 则只保留抽帧与元数据
+parser = {workspace = true, features = ["media", "asr"]}
 # 运维采集（Docker / Swarm / K8s 只读连接器）；feature 在这里一次打开，api 与 tauri 层共用
 ops = {workspace = true, features = ["docker", "k8s"]}
 # 容器终端（exec）独立 crate：Docker + K8s backend，绝不复用只读采集链路
@@ -37,6 +44,8 @@ remote-desktop.workspace = true
 remote-shell = {workspace = true, features = ["ssh", "sftp"]}
 rand.workspace = true
 reqwest.workspace = true
+# MCP 版本归档：文件 sha256 校验（物化前逐文件比对）
+sha2.workspace = true
 # 混合路由检索内核（路由决策 / RRF 融合 / 通道端口）；IO 适配器在本 crate 的
 # `retrieval` 模块：LegacyScanLane（现状复刻）、SqlChunkHydrator（回表取正文）
 retrieval.workspace = true

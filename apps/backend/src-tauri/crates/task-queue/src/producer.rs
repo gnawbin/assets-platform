@@ -11,7 +11,7 @@ use sqlx::PgPool;
 
 use crate::config::TaskQueueConfig;
 use crate::error::TaskError;
-use crate::job::{ParseTask, VectorizeTask};
+use crate::job::{McpGenerateTask, ParseTask, VectorizeTask};
 use crate::ticket;
 
 /// 建 `apalis` schema 与表（幂等）
@@ -67,6 +67,8 @@ pub async fn push_parse(
             task_type: "parse",
             queue,
             asset_id: Some(task.asset_id),
+            ref_id: None,
+            payload: None,
             dedupe_key: Some(&idempotency_key),
             trace_id: task.trace_id.as_deref(),
             created_by,
@@ -136,6 +138,8 @@ pub async fn push_vectorize(
             task_type: "vectorize",
             queue,
             asset_id: Some(task.asset_id),
+            ref_id: None,
+            payload: None,
             dedupe_key: Some(&idempotency_key),
             trace_id: task.trace_id.as_deref(),
             created_by,
@@ -165,5 +169,82 @@ pub async fn push_vectorize(
     }
 
     tracing::info!(task_id = %task_id, queue, "向量化任务已入队");
+    Ok(task_id)
+}
+
+/// 入队 MCP 生成任务，返回业务侧 task id
+///
+/// 生成类任务成本高：`max_attempts = 1`（失败由用户手动重试），优先级低于解析任务。
+pub async fn push_mcp_generate(
+    pool: &PgPool,
+    task: McpGenerateTask,
+    cfg: &TaskQueueConfig,
+    created_by: Option<i64>,
+) -> Result<String, TaskError> {
+    task.validate()?;
+    if !cfg.queue_enabled() {
+        return Err(TaskError::Invalid(format!(
+            "任务队列未开启（TASK_QUEUE_MODE={}）",
+            cfg.mode.as_str()
+        )));
+    }
+
+    let mut task = task;
+    let task_id = uuid::Uuid::new_v4().to_string();
+    task.task_id = Some(task_id.clone());
+    let idempotency_key = task.idempotency_key();
+    let queue = task.queue();
+
+    // 原始请求入票据：失败重试按原参数重新入队（不含任何凭证）
+    let payload = serde_json::json!({
+        "service_name": task.service_name,
+        "display_name": task.display_name,
+        "port": task.port,
+        "requirement": task.requirement,
+        "base_version_id": task.base_version_id,
+        "model": task.model,
+    })
+    .to_string();
+    let tenant = task.tenant.clone();
+
+    if let Err(e) = ticket::open(
+        pool,
+        &tenant,
+        &ticket::NewTicket {
+            task_id: &task_id,
+            task_type: "mcp_generate",
+            queue,
+            asset_id: None,
+            ref_id: task.ref_id,
+            payload: Some(&payload),
+            dedupe_key: Some(&idempotency_key),
+            trace_id: task.trace_id.as_deref(),
+            created_by,
+        },
+    )
+    .await
+    {
+        tracing::warn!(error = %e, "写入生成任务票据失败（继续入队）");
+    }
+
+    let mut storage: PostgresStorage<McpGenerateTask> = PostgresStorage::new(pool)
+        .with_config(Config::default().queue(queue).batch_size(1));
+
+    let built = TaskBuilder::new(task)
+        .task_id(TaskId::from_string(task_id.clone()))
+        .idempotency_key(idempotency_key)
+        .max_attempts(1)
+        .priority(1)
+        .build();
+
+    if let Err(e) = storage.push_task(built).await {
+        let detail = format!("入队失败（queue={queue}）: {e}");
+        if let Err(ticket_err) = ticket::mark_failed(pool, &tenant, &task_id, &detail).await {
+            tracing::warn!(error = %ticket_err, "标记生成任务票据失败状态失败");
+        }
+        return Err(TaskError::Transient(detail));
+    }
+
+    tracing::info!(task_id = %task_id, queue, "MCP 生成任务已入队");
     Ok(task_id)
 }

@@ -14,6 +14,12 @@ pub const DEFAULT_OCR_LANGUAGE: &str = "chi_sim+eng";
 pub const DEFAULT_FRAME_INTERVAL: f64 = 30.0;
 /// 视频抽帧上限（Rust 侧新增保护，见设计文档 §5.5）
 pub const DEFAULT_MAX_FRAMES: usize = 300;
+/// ASR 分窗秒数缺省值（SenseVoice 按窗转写，时间戳取窗边界）
+pub const DEFAULT_ASR_WINDOW_SEC: f64 = 30.0;
+/// ASR 语种缺省值（`auto` = 自动识别；其余形如 `zh` / `en` / `ja` / `ko` / `yue`）
+pub const DEFAULT_ASR_LANGUAGE: &str = "auto";
+/// ASR 是否启用 ITN（逆文本正则：数字 / 时间 / 单位）缺省值
+pub const DEFAULT_ASR_USE_ITN: bool = true;
 
 /// 单个文件的解析选项
 #[derive(Debug, Clone)]
@@ -24,6 +30,12 @@ pub struct ParseOptions {
     pub frame_interval: f64,
     /// 视频抽帧张数上限
     pub max_frames: usize,
+    /// ASR 分窗秒数（音频 / 视频音轨按该窗口逐段转写）
+    pub asr_window_sec: f64,
+    /// ASR 语种提示：`auto` / `zh` / `en` / `ja` / `ko` / `yue`
+    pub asr_language: String,
+    /// ASR 是否启用 ITN（逆文本正则：数字 / 时间 / 单位）
+    pub asr_use_itn: bool,
     /// 中间产物（视频帧等）落盘目录；`None` 表示用系统临时目录
     pub work_dir: Option<PathBuf>,
     /// 视频解析后是否跳过向量化入库（聊天场景为 `true`）
@@ -36,6 +48,9 @@ impl Default for ParseOptions {
             ocr_language: DEFAULT_OCR_LANGUAGE.to_string(),
             frame_interval: DEFAULT_FRAME_INTERVAL,
             max_frames: DEFAULT_MAX_FRAMES,
+            asr_window_sec: DEFAULT_ASR_WINDOW_SEC,
+            asr_language: DEFAULT_ASR_LANGUAGE.to_string(),
+            asr_use_itn: DEFAULT_ASR_USE_ITN,
             work_dir: None,
             skip_index: true,
         }
@@ -65,6 +80,19 @@ impl ParseOptions {
                 opts.max_frames = max as usize;
             }
         }
+        if let Some(sec) = obj.get("asr_window_sec").and_then(Value::as_f64) {
+            if sec > 0.0 {
+                opts.asr_window_sec = sec;
+            }
+        }
+        if let Some(lang) = obj.get("asr_language").and_then(Value::as_str) {
+            if !lang.trim().is_empty() {
+                opts.asr_language = lang.trim().to_ascii_lowercase();
+            }
+        }
+        if let Some(itn) = obj.get("asr_use_itn").and_then(Value::as_bool) {
+            opts.asr_use_itn = itn;
+        }
         if let Some(dir) = obj.get("work_dir").and_then(Value::as_str) {
             if !dir.trim().is_empty() {
                 opts.work_dir = Some(PathBuf::from(dir));
@@ -87,6 +115,12 @@ mod tests {
         let opts = ParseOptions::default();
         assert_eq!(opts.ocr_language, "chi_sim+eng");
         assert_eq!(opts.frame_interval, 30.0);
+        assert_eq!(
+            opts.asr_window_sec, DEFAULT_ASR_WINDOW_SEC,
+            "❌ ASR 分窗缺省应为 30s"
+        );
+        assert_eq!(opts.asr_language, "auto");
+        assert!(opts.asr_use_itn, "❌ ITN 缺省应开启");
         assert!(opts.skip_index);
     }
 
@@ -96,12 +130,18 @@ mod tests {
             "ocr_language": "eng",
             "frame_interval": 5.5,
             "max_frames": 12,
+            "asr_window_sec": 15.0,
+            "asr_language": " ZH ",
+            "asr_use_itn": false,
             "work_dir": "C:/tmp/work",
             "skip_index": false,
         }));
         assert_eq!(opts.ocr_language, "eng");
         assert_eq!(opts.frame_interval, 5.5);
         assert_eq!(opts.max_frames, 12);
+        assert_eq!(opts.asr_window_sec, 15.0);
+        assert_eq!(opts.asr_language, "zh", "❌ 语种应去空白并小写");
+        assert!(!opts.asr_use_itn);
         assert_eq!(
             opts.work_dir.as_deref().and_then(|p| p.to_str()),
             Some("C:/tmp/work")
@@ -115,12 +155,18 @@ mod tests {
             "ocr_language": "",
             "frame_interval": 0,
             "max_frames": -3,
+            "asr_window_sec": -1,
+            "asr_language": "   ",
+            "asr_use_itn": "yes",
             "work_dir": 42,
             "skip_index": "yes",
         }));
         assert_eq!(opts.ocr_language, DEFAULT_OCR_LANGUAGE);
         assert_eq!(opts.frame_interval, DEFAULT_FRAME_INTERVAL);
         assert_eq!(opts.max_frames, DEFAULT_MAX_FRAMES);
+        assert_eq!(opts.asr_window_sec, DEFAULT_ASR_WINDOW_SEC);
+        assert_eq!(opts.asr_language, DEFAULT_ASR_LANGUAGE);
+        assert!(opts.asr_use_itn);
         assert!(opts.work_dir.is_none());
         assert!(opts.skip_index);
     }

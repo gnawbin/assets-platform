@@ -13,8 +13,14 @@ export interface AssetReceive {
     id: string;
     receive_no: string;
     asset_id: string;
+    /** 资产名称（后端 LEFT JOIN 带出，缺失为空串） */
+    asset_name: string;
     user_id: string;
+    /** 领用人姓名（后端 LEFT JOIN 带出，缺失为空串） */
+    user_name: string;
     department_id: string;
+    /** 领用部门名称（后端 LEFT JOIN 带出，缺失为空串） */
+    department_name: string;
     receive_date: string;
     reason: string;
     status: number;
@@ -40,9 +46,16 @@ export interface AssetReceiveInput {
 export interface AssetReturn {
     id: string;
     return_no: string;
+    /** 关联领用单 ID（后端自动匹配，未匹配到为 "0"） */
     receive_id: string;
+    /** 领用编号（后端 LEFT JOIN 带出，缺失为空串） */
+    receive_no: string;
     asset_id: string;
+    /** 资产名称（后端 LEFT JOIN 带出，缺失为空串） */
+    asset_name: string;
     user_id: string;
+    /** 归还人姓名（后端 LEFT JOIN 带出，缺失为空串） */
+    user_name: string;
     return_date: string;
     asset_status: number;
     remark: string | null;
@@ -56,7 +69,8 @@ export interface AssetReturn {
 
 export interface AssetReturnInput {
     [key: string]: unknown;
-    receive_id: string;
+    /** 不传时后端按「同资产 + 同归还人」自动匹配最近一条领用单 */
+    receive_id?: string;
     asset_id: string;
     user_id: string;
     return_date: string;
@@ -70,10 +84,20 @@ export interface AssetTransfer {
     id: string;
     transfer_no: string;
     asset_id: string;
+    /** 资产名称（后端 LEFT JOIN 带出，缺失为空串） */
+    asset_name: string;
     out_dept_id: string;
+    /** 调出部门名称（后端 LEFT JOIN 带出，缺失为空串） */
+    out_dept_name: string;
     in_dept_id: string;
+    /** 调入部门名称（后端 LEFT JOIN 带出，缺失为空串） */
+    in_dept_name: string;
     out_user_id: string;
+    /** 调出人姓名（后端 LEFT JOIN 带出，缺失为空串） */
+    out_user_name: string;
     in_user_id: string;
+    /** 调入人姓名（后端 LEFT JOIN 带出，缺失为空串） */
+    in_user_name: string;
     transfer_date: string;
     reason: string;
     status: number;
@@ -101,10 +125,16 @@ export interface AssetRepair {
     id: string;
     repair_no: string;
     asset_id: string;
+    /** 资产名称（后端 LEFT JOIN 带出，缺失为空串） */
+    asset_name: string;
     fault_desc: string;
     repair_desc: string | null;
     repair_user_id: string | null;
+    /** 维修人姓名（后端 LEFT JOIN 带出，缺失为空串） */
+    repair_user_name: string;
     repair_dept_id: string | null;
+    /** 维修部门名称（后端 LEFT JOIN 带出，缺失为空串） */
+    repair_dept_name: string;
     repair_file_url: string | null;
     repair_type: number;
     vendor: string | null;
@@ -140,12 +170,16 @@ export interface AssetScrap {
     id: string;
     scrap_no: string;
     asset_id: string;
+    /** 资产名称（后端 LEFT JOIN 带出，缺失为空串） */
+    asset_name: string;
     reason: string;
     scrap_date: string;
     status: number;
     approve_by: string | null;
     approve_time: string | null;
     handle_user: string | null;
+    /** 处理人姓名（后端 LEFT JOIN 带出，缺失为空串） */
+    handle_user_name: string;
     created_by: string | null;
     created_at: string | null;
     updated_by: string | null;
@@ -166,13 +200,19 @@ export interface AssetPurchase {
     purchase_no: string;
     asset_name: string;
     category_id: string;
+    /** 分类名称（后端 LEFT JOIN 带出，缺失为空串） */
+    category_name: string;
     model: string | null;
     manufacturer: string | null;
     quantity: number;
     unit_price: number | null;
     total_price: number | null;
     apply_user: string;
+    /** 申请人姓名（后端 LEFT JOIN 带出，缺失为空串） */
+    apply_user_name: string;
     dept_id: string;
+    /** 申请部门名称（后端 LEFT JOIN 带出，缺失为空串） */
+    dept_name: string;
     reason: string;
     status: number;
     supplier: string | null;

@@ -118,12 +118,28 @@ pub async fn get_rule(biz_type: &str) -> Result<NumberingRuleResponse, String> {
     Ok(rule.into())
 }
 
+/// 校验编号规则输入
+///
+/// 当前只保护流水号位宽：前端 `NumberInput` 限制 `min=1 max=10`，
+/// HTTP `POST /api/numbering/rules` 可能绕过前端直接传 0 / 超大值，
+/// 会让 `format_number` 的 `width`（`{:0>width$}`）出现异常输出。
+fn validate_rule_input(input: &NumberingRuleInput) -> Result<(), String> {
+    if !(1..=10).contains(&input.serial_length) {
+        return Err(format!(
+            "流水号位数必须在 1~10 之间，当前值: {}",
+            input.serial_length
+        ));
+    }
+    Ok(())
+}
+
 /// 保存编号规则（新增或更新）
 pub async fn save_rule(
     id: Option<i64>,
     input: NumberingRuleInput,
     current_user_id: Option<i64>,
 ) -> Result<NumberingRuleResponse, String> {
+    validate_rule_input(&input)?;
     let pool = get_write_pool().map_err(|e| format!("数据库连接失败: {}", e))?;
     let table = rule_table();
 
@@ -500,5 +516,91 @@ mod tests {
         let sample = compute_sample(&input);
         assert!(sample.starts_with("ZC"));
         assert!(sample.ends_with("0001"));
+    }
+
+    /// 资产编号规则（ZC / yyyyMMdd / 4 位 / "-"）应输出 `ZC-YYYYMMDD-0001` 形态。
+    /// 只校验结构（前缀 / 8 位数字日期 / 4 位流水），不依赖当前时钟，避免跨日抖动。
+    #[test]
+    fn test_format_asset_number_structure() {
+        let rule = DocNumberingRule {
+            id: 1,
+            biz_type: "asset".to_string(),
+            biz_name: "资产编号".to_string(),
+            prefix: Some("ZC".to_string()),
+            date_format: Some("yyyyMMdd".to_string()),
+            date_position: Some("after_prefix".to_string()),
+            serial_length: 4,
+            separator: Some("-".to_string()),
+            reset_mode: Some("never".to_string()),
+            sample_output: None,
+            is_active: true,
+            created_by: None,
+            created_at: None,
+            updated_by: None,
+            updated_at: None,
+            deleted: 0,
+        };
+        let number = format_number(&rule, "", 1);
+        let parts: Vec<&str> = number.split('-').collect();
+        assert_eq!(parts.len(), 3, "编号应为 前缀-日期-流水: {}", number);
+        assert_eq!(parts[0], "ZC");
+        assert_eq!(parts[1].len(), 8, "日期段应为 yyyyMMdd: {}", number);
+        assert!(
+            parts[1].chars().all(|c| c.is_ascii_digit()),
+            "日期段应为纯数字: {}",
+            number
+        );
+        assert_eq!(parts[2], "0001");
+    }
+
+    /// 流水号位数由规则 `serial_length` 决定（改规则即改位数），不写死在业务代码里。
+    #[test]
+    fn test_format_number_width_follows_rule() {
+        let rule = DocNumberingRule {
+            id: 1,
+            biz_type: "asset".to_string(),
+            biz_name: "资产编号".to_string(),
+            prefix: Some("ZC".to_string()),
+            date_format: Some("yyyyMMdd".to_string()),
+            date_position: Some("after_prefix".to_string()),
+            serial_length: 6,
+            separator: Some("-".to_string()),
+            reset_mode: Some("never".to_string()),
+            sample_output: None,
+            is_active: true,
+            created_by: None,
+            created_at: None,
+            updated_by: None,
+            updated_at: None,
+            deleted: 0,
+        };
+        let number = format_number(&rule, "", 42);
+        assert!(number.ends_with("-000042"), "尾号应为 6 位: {}", number);
+    }
+
+    /// 流水号位宽越界应在保存规则时被拦下（前端 min=1 max=10，HTTP 直传需后端兜底）
+    #[test]
+    fn test_validate_rule_input_serial_length_range() {
+        let mut input = NumberingRuleInput {
+            biz_type: "asset".to_string(),
+            biz_name: "资产编号".to_string(),
+            prefix: Some("ZC".to_string()),
+            date_format: Some("yyyyMMdd".to_string()),
+            date_position: Some("after_prefix".to_string()),
+            serial_length: 4,
+            separator: Some("-".to_string()),
+            reset_mode: Some("never".to_string()),
+            is_active: true,
+        };
+        assert!(validate_rule_input(&input).is_ok());
+
+        input.serial_length = 0;
+        assert!(validate_rule_input(&input).is_err());
+
+        input.serial_length = 11;
+        assert!(validate_rule_input(&input).is_err());
+
+        input.serial_length = 10;
+        assert!(validate_rule_input(&input).is_ok());
     }
 }

@@ -176,6 +176,54 @@ impl S3Client {
         &self.config
     }
 
+    // ---------- 对象读写（MCP 版本归档使用） ----------
+
+    /// 上传小对象（覆盖写）。
+    ///
+    /// MCP 版本文件通常只有几 KB（`pyproject.toml` / `main.py` / `README.md`），
+    /// 走单次 PutObject 即可；大文件仍走分片上传。
+    pub async fn put_object(
+        &self,
+        bucket: &str,
+        key: &str,
+        body: Vec<u8>,
+        content_type: Option<&str>,
+    ) -> Result<(), S3Error> {
+        let mut request = self
+            .client
+            .put_object()
+            .bucket(bucket)
+            .key(key)
+            .body(aws_sdk_s3::primitives::ByteStream::from(body));
+        if let Some(content_type) = content_type {
+            request = request.content_type(content_type);
+        }
+        request
+            .send()
+            .await
+            .map_err(|e| S3Error::AwsError(aws_sdk_s3::Error::from(e)))?;
+        Ok(())
+    }
+
+    /// 读取对象全文（MCP 版本物化使用；体积上限由调用方控制）。
+    pub async fn get_object_bytes(&self, bucket: &str, key: &str) -> Result<Vec<u8>, S3Error> {
+        let resp = self
+            .client
+            .get_object()
+            .bucket(bucket)
+            .key(key)
+            .send()
+            .await
+            .map_err(|e| S3Error::AwsError(aws_sdk_s3::Error::from(e)))?;
+        let bytes = resp
+            .body
+            .collect()
+            .await
+            .map_err(|e| S3Error::OperationFailed(format!("读取 S3 对象失败: {e}")))?
+            .into_bytes();
+        Ok(bytes.to_vec())
+    }
+
     // ---------- Multipart Upload ----------
 
     /// 创建分片上传，返回 S3 UploadId
